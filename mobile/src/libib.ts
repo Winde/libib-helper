@@ -66,6 +66,7 @@ function safeSetHeader(xhr: XMLHttpRequest, name: string, value: string): void {
 function xhrForm(
   path: string,
   body: string,
+  web = false,
 ): Promise<{ status: number; text: string; headers: string }> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -74,8 +75,12 @@ function xhrForm(
     xhr.timeout = 25000;
     safeSetHeader(xhr, 'Content-Type', 'application/x-www-form-urlencoded');
     safeSetHeader(xhr, 'Accept', 'application/json');
-    safeSetHeader(xhr, 'Origin', 'app://libib');
-    safeSetHeader(xhr, 'X-App-Origin', 'app://libib');
+    safeSetHeader(xhr, 'Origin', web ? 'https://www.libib.com' : 'app://libib');
+    if (web) {
+      safeSetHeader(xhr, 'Referer', 'https://www.libib.com/login');
+    } else {
+      safeSetHeader(xhr, 'X-App-Origin', 'app://libib');
+    }
 
     xhr.onload = () =>
       resolve({
@@ -147,6 +152,40 @@ async function postMultipart(
   return data;
 }
 
+async function webLogin(email: string, password: string): Promise<string | undefined> {
+  const encodedEmail = encodeURIComponent(email.trim());
+
+  const prefetch = await xhrForm(
+    '/home/login-pre-fetch/submit',
+    `login-email=${encodedEmail}`,
+    true,
+  );
+  const prefetchData = parseJson(prefetch.text);
+  if (prefetchData.outcome === 'fail') {
+    throw new LibibError(
+      warningText(prefetchData)[0] ?? 'Libib web sign-in failed.',
+      prefetchData.outcome,
+      warningText(prefetchData),
+    );
+  }
+
+  const result = await xhrForm(
+    '/home/login/submit',
+    `login-email=${encodedEmail}&login-password=${encodeURIComponent(password)}`,
+    true,
+  );
+  const data = parseJson(result.text);
+  if (data.outcome !== 'success') {
+    throw new LibibError(
+      warningText(data)[0] ?? 'Libib signed in, but the web session could not be established.',
+      data.outcome,
+      warningText(data),
+    );
+  }
+
+  return extractSessionCookie(result.headers) ?? extractSessionCookie(prefetch.headers);
+}
+
 export async function login(
   email: string,
   password: string,
@@ -182,12 +221,14 @@ export async function login(
     throw new LibibError('Libib signed in, but did not return an account.');
   }
 
+  const webCookie = await webLogin(email, password);
+
   return {
     session: {
       token,
       accountId,
       userId,
-      cookie: extractSessionCookie(result.headers),
+      cookie: webCookie,
     },
     libraryCount: accountKeys.length,
   };
