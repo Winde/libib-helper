@@ -4,6 +4,7 @@ import {
   BackHandler,
   Image,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -36,6 +37,7 @@ import {
 } from './src/libib';
 import { extractIdentifier, normalizeBarcode } from './src/isbn';
 import { resolveExternalBook, type EnrichedBook } from './src/enrichment';
+import { checkForUpdate, downloadAndInstallUpdate, type AppUpdate } from './src/updater';
 import { File, Paths } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import {
@@ -454,8 +456,36 @@ function ScannerScreen({
   const [result, setResult] = useState<ScanResult | null>(null);
   const [review, setReview] = useState<ReviewDraft | null>(null);
   const [locked, setLocked] = useState(false);
+  const [update, setUpdate] = useState<AppUpdate | null>(null);
+  const [updating, setUpdating] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const busyRef = useRef(false);
   const lastScanRef = useRef<{ value: string; at: number } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    checkForUpdate()
+      .then((next) => {
+        if (active) setUpdate(next);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const installUpdate = async () => {
+    if (!update || updating) return;
+    setUpdating(true);
+    setUpdateError(null);
+    try {
+      await downloadAndInstallUpdate(update);
+    } catch (error) {
+      setUpdateError(error instanceof Error ? error.message : 'Could not start the update.');
+    } finally {
+      setUpdating(false);
+    }
+  };
 
   const handleBarcode = useCallback(
     async (raw: string) => {
@@ -626,6 +656,33 @@ function ScannerScreen({
           <Text style={styles.topActionText}>Log out</Text>
         </Pressable>
       </View>
+
+      {update ? (
+        <View style={styles.updateBanner}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.updateTitle}>Update v{update.version} available</Text>
+            <Pressable
+              onPress={() => {
+                void Linking.openURL(update.releaseUrl).catch(() => {});
+              }}
+            >
+              <Text style={styles.updateNotes}>Release notes</Text>
+            </Pressable>
+            {updateError ? <Text style={styles.updateError}>{updateError}</Text> : null}
+          </View>
+          <Pressable
+            onPress={() => void installUpdate()}
+            disabled={updating}
+            style={[styles.updateButton, updating && styles.disabled]}
+          >
+            {updating ? (
+              <ActivityIndicator color={colors.accentInk} />
+            ) : (
+              <Text style={styles.updateButtonText}>Install</Text>
+            )}
+          </Pressable>
+        </View>
+      ) : null}
 
       <View style={styles.cameraWrap}>
         <CameraView
@@ -1308,6 +1365,48 @@ const styles = StyleSheet.create({
   backText: {
     color: colors.accent,
     fontSize: 14,
+    fontWeight: '700',
+  },
+  updateBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginHorizontal: 14,
+    marginBottom: 8,
+    padding: 12,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.accent,
+    backgroundColor: colors.panelAlt,
+  },
+  updateTitle: {
+    color: colors.text,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  updateNotes: {
+    color: colors.accent,
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 2,
+  },
+  updateError: {
+    color: colors.error,
+    fontSize: 11,
+    marginTop: 4,
+  },
+  updateButton: {
+    backgroundColor: colors.accent,
+    borderRadius: radius.sm,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    minWidth: 70,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  updateButtonText: {
+    color: colors.accentInk,
+    fontSize: 13,
     fontWeight: '700',
   },
   cameraWrap: {

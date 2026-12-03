@@ -39,6 +39,21 @@ npx.cmd eas-cli build -p android --profile preview
 
 EAS builds in the cloud and returns an APK link/QR. No local Android SDK is needed.
 
+### From a tag (GitHub Actions)
+
+Push a `vX.Y.Z` tag and the `Android APK` workflow builds `rpg-scanner-vX.Y.Z.apk`, uploads it as an artifact, and attaches it to the GitHub release. The in-app updater uses that release.
+
+## Auto update
+
+Standalone APKs check `https://api.github.com/repos/Winde/libib-helper/releases/latest` on launch. When a newer `vX.Y.Z` release has an `.apk` asset, the scanner shows an update banner. Install downloads the APK and opens Android's package installer; the user confirms the install. Android cannot silently replace a sideloaded APK.
+
+Requirements:
+
+- The repository and releases must be **public**; a private repo returns 404 without a token.
+- `REQUEST_INSTALL_PACKAGES` is declared in `app.json`.
+- Bump `expo.version` and `expo.android.versionCode` for each release. The installer requires a higher `versionCode`.
+- The GitHub Actions workflow attaches the APK to the tag's release.
+
 ## Build for Play Store
 
 ```bash
