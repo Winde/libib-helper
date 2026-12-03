@@ -45,7 +45,7 @@ Push a `vX.Y.Z` tag and the `Android APK` workflow builds `rpg-scanner-vX.Y.Z.ap
 
 ## Auto update
 
-Standalone APKs check `https://api.github.com/repos/Winde/libib-helper/releases/latest` on launch. When a newer `vX.Y.Z` release has an `.apk` asset, the scanner shows an update banner. The scanner top bar also has an **Updates** action with explicit feedback: checking, up to date, update available, or the error. **What's new** shows the release notes for every version newer than the installed one. Install downloads the APK and opens Android's package installer; the user confirms the install. Android cannot silently replace a sideloaded APK.
+Standalone APKs read GitHub's releases Atom feed (not the rate-limited REST API) on launch. When a newer `vX.Y.Z` release has an `.apk` asset, the scanner shows an update banner. The scanner top bar also has an **Updates** action with explicit feedback: checking, up to date, update available, or the error. **What's new** shows the release notes for every version newer than the installed one. Install downloads the APK and opens Android's package installer; the user confirms the install. Android cannot silently replace a sideloaded APK.
 
 Requirements:
 

@@ -51,19 +51,20 @@ jobs:
           ./gradlew assembleRelease --no-daemon
 
       - name: Name the APK
-        run: cp android/app/build/outputs/apk/release/app-release.apk ../rpg-scanner-${{ github.ref_name }}.apk
+        run: cp android/app/build/outputs/apk/release/app-release.apk "${GITHUB_WORKSPACE}/rpg-scanner-${GITHUB_REF_NAME}.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: rpg-scanner-apk
-          path: rpg-scanner-${{ github.ref_name }}.apk
+          path: ${{ github.workspace }}/rpg-scanner-${{ github.ref_name }}.apk
           retention-days: 14
 
       - name: Generate release notes from commits
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         run: |
+          NOTES_FILE="${GITHUB_WORKSPACE}/RELEASE_NOTES.md"
           TAG_COMMIT=$(git rev-list -n 1 "$GITHUB_REF")
           PREVIOUS_TAG=$(git describe --tags --abbrev=0 "${TAG_COMMIT}^" 2>/dev/null || true)
           {
@@ -75,12 +76,13 @@ jobs:
               git log --no-merges --pretty=format:"- %s (%h)" "${TAG_COMMIT}"
             fi
             echo
-          } > ../RELEASE_NOTES.md
+          } > "$NOTES_FILE"
+          cat "$NOTES_FILE"
 
       - name: Attach APK and notes to the GitHub release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: rpg-scanner-${{ github.ref_name }}.apk
-          body_path: RELEASE_NOTES.md
+          files: ${{ github.workspace }}/rpg-scanner-${{ github.ref_name }}.apk
+          body_path: ${{ github.workspace }}/RELEASE_NOTES.md
           fail_on_unmatched_files: true

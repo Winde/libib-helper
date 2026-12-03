@@ -5,7 +5,8 @@ import * as IntentLauncher from 'expo-intent-launcher';
 import { Platform } from 'react-native';
 
 const REPO = 'Winde/libib-helper';
-const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=20`;
+const RELEASES_FEED = `https://github.com/${REPO}/releases.atom`;
+const DOWNLOAD_BASE = `https://github.com/${REPO}/releases/download`;
 
 export interface UpdateRelease {
   version: string;
@@ -19,6 +20,19 @@ export interface AppUpdate {
   releaseUrl: string;
   notes: string;
   releases: UpdateRelease[];
+}
+
+export interface UpdateCheckResult {
+  update: AppUpdate | null;
+  error: boolean;
+  message?: string;
+}
+
+interface FeedRelease {
+  version: string;
+  tag: string;
+  releaseUrl: string;
+  notes: string;
 }
 
 function isExpoGo(): boolean {
@@ -43,10 +57,81 @@ function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-export interface UpdateCheckResult {
-  update: AppUpdate | null;
-  error: boolean;
-  message?: string;
+function decodeEntities(value: string): string {
+  const named: Record<string, string> = {
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'",
+    nbsp: ' ',
+  };
+
+  return value
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, num: string) => String.fromCodePoint(Number(num)))
+    .replace(/&([a-z]+);/gi, (_, name: string) => named[name.toLowerCase()] ?? `&${name};`);
+}
+
+function htmlToText(html: string): string {
+  return decodeEntities(html)
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function parseFeed(xml: string): FeedRelease[] {
+  const releases: FeedRelease[] = [];
+  const entryPattern = /<entry>([\s\S]*?)<\/entry>/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = entryPattern.exec(xml))) {
+    const entry = match[1];
+    const tag = decodeEntities(
+      entry.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '',
+    ).trim();
+    const releaseUrl = decodeEntities(
+      entry.match(/<link[^>]+href="([^"]+)"/i)?.[1] ?? '',
+    ).trim();
+    const content = entry.match(/<content[^>]*>([\s\S]*?)<\/content>/i)?.[1] ?? '';
+    const version = tag.replace(/^v/i, '').trim();
+
+    if (!version || !/^\d+(?:\.\d+)*$/.test(version)) continue;
+
+    releases.push({
+      version,
+      tag,
+      releaseUrl: releaseUrl || `https://github.com/${REPO}/releases/tag/${tag}`,
+      notes: htmlToText(content),
+    });
+  }
+
+  return releases;
+}
+
+function apkUrlFor(tag: string): string {
+  return `${DOWNLOAD_BASE}/${tag}/rpg-scanner-${tag}.apk`;
+}
+
+async function assetExists(url: string): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+
+  try {
+    const response = await fetch(url, {
+      method: 'HEAD',
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: { 'User-Agent': 'RPG-Scanner' },
+    });
+    return response.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function checkForUpdateDetailed(): Promise<UpdateCheckResult> {
@@ -68,75 +153,63 @@ export async function checkForUpdateDetailed(): Promise<UpdateCheckResult> {
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10000);
+  const timer = setTimeout(() => controller.abort(), 12000);
 
   try {
-    const response = await fetch(RELEASES_API, {
+    const response = await fetch(RELEASES_FEED, {
       signal: controller.signal,
       headers: {
-        Accept: 'application/vnd.github+json',
+        Accept: 'application/atom+xml',
         'User-Agent': 'RPG-Scanner',
       },
     });
+
     if (!response.ok) {
-      return {
-        update: null,
-        error: true,
-        message: `GitHub returned HTTP ${response.status}.`,
-      };
+      return { update: null, error: true, message: `GitHub returned HTTP ${response.status}.` };
     }
 
-    const releases = (await response.json()) as {
-      tag_name?: string;
-      html_url?: string;
-      body?: string;
-      draft?: boolean;
-      prerelease?: boolean;
-      assets?: { name?: string; browser_download_url?: string }[];
-    }[];
-
-    const candidates = releases
-      .filter((release) => !release.draft && !release.prerelease)
-      .map((release) => {
-        const version = (release.tag_name ?? '').replace(/^v/i, '');
-        const asset = (release.assets ?? []).find(
-          (entry) =>
-            typeof entry.name === 'string' &&
-            entry.name.toLowerCase().endsWith('.apk') &&
-            typeof entry.browser_download_url === 'string',
-        );
-        return { release, version, asset };
-      })
-      .filter((entry) => Boolean(entry.version && entry.asset?.browser_download_url))
+    const releases = parseFeed(await response.text());
+    const newer = releases
+      .filter((release) => compareVersions(release.version, current) > 0)
       .sort((a, b) => compareVersions(a.version, b.version));
 
-    if (candidates.length === 0) {
-      return { update: null, error: true, message: 'No published release has an APK asset.' };
-    }
-
-    const newer = candidates.filter((entry) => compareVersions(entry.version, current) > 0);
     if (newer.length === 0) {
       return { update: null, error: false, message: `You are on the latest version (${current}).` };
     }
 
-    const latest = newer[newer.length - 1];
-    if (!latest.asset?.browser_download_url) {
-      return { update: null, error: true, message: 'The newest release has no APK asset.' };
+    // The Atom feed has no asset list. Verify the deterministic APK URL, and
+    // skip releases whose asset is missing (e.g. a failed publish).
+    const available: (FeedRelease & { apkUrl: string })[] = [];
+    for (const release of [...newer].reverse()) {
+      const apkUrl = apkUrlFor(release.tag);
+      if (await assetExists(apkUrl)) available.push({ ...release, apkUrl });
+      if (available.length >= 5) break;
     }
 
-    const releasesForUpdate: UpdateRelease[] = newer.map((entry) => ({
-      version: entry.version,
-      notes: entry.release.body ?? '',
-      releaseUrl: entry.release.html_url ?? `https://github.com/${REPO}/releases`,
-    }));
+    if (available.length === 0) {
+      return {
+        update: null,
+        error: true,
+        message: 'No newer release with an APK asset was found.',
+      };
+    }
+
+    const target = available[0];
+    const releasesForUpdate: UpdateRelease[] = available
+      .sort((a, b) => compareVersions(a.version, b.version))
+      .map((release) => ({
+        version: release.version,
+        notes: release.notes,
+        releaseUrl: release.releaseUrl,
+      }));
 
     return {
       update: {
-        version: latest.version,
-        apkUrl: latest.asset.browser_download_url,
-        releaseUrl: latest.release.html_url ?? `https://github.com/${REPO}/releases`,
+        version: target.version,
+        apkUrl: target.apkUrl,
+        releaseUrl: target.releaseUrl,
         notes: releasesForUpdate
-          .map((entry) => `## v${entry.version}\n${entry.notes || 'No release notes.'}`)
+          .map((release) => `## v${release.version}\n${release.notes || 'No release notes.'}`)
           .join('\n\n'),
         releases: releasesForUpdate,
       },
