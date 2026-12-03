@@ -1,0 +1,1527 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  BackHandler,
+  Image,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  type TextInputProps,
+  View,
+} from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  CameraView,
+  useCameraPermissions,
+  type BarcodeScanningResult,
+  type BarcodeType,
+} from 'expo-camera';
+import * as Haptics from 'expo-haptics';
+import {
+  addItemByBarcode,
+  createLibrary,
+  createManualEntry,
+  getLibraries,
+  LibibError,
+  login,
+  uploadCover,
+  type CoverFile,
+  type LibibLibrary,
+  type LibibSession,
+} from './src/libib';
+import { extractIdentifier, normalizeBarcode } from './src/isbn';
+import { resolveExternalBook, type EnrichedBook } from './src/enrichment';
+import { File, Paths } from 'expo-file-system';
+import * as ImagePicker from 'expo-image-picker';
+import {
+  addHistory,
+  clearLibrary,
+  clearSession,
+  loadLibrary,
+  loadSession,
+  saveLibrary,
+  saveSession,
+} from './src/storage';
+import { colors, radius } from './src/theme';
+
+const BARCODE_TYPES: BarcodeType[] = ['ean13', 'ean8', 'upc_a', 'upc_e', 'qr'];
+
+type ScanResultState = 'working' | 'added' | 'duplicate' | 'not_found' | 'error';
+
+interface ScanResult {
+  ean: string;
+  state: ScanResultState;
+  message: string;
+  title?: string;
+  coverUrl?: string;
+}
+
+interface ReviewDraft {
+  title: string;
+  creators: string;
+  publisher: string;
+  publishDate: string;
+  isbn13: string;
+  isbn10: string;
+  description: string;
+  price: string;
+  tags: string;
+  group: string;
+  notes: string;
+  lengthOf: string;
+  coverUrl?: string;
+  sourceName?: string;
+  sourceUrl?: string;
+}
+
+async function downloadCover(url: string): Promise<CoverFile | null> {
+  try {
+    const match = url.match(/\.(jpe?g|jfif|png|webp|gif)(?:\?|$)/i);
+    const extension = (match?.[1] ?? 'jpg').toLowerCase();
+    const safeExtension = extension === 'jfif' ? 'jpg' : extension;
+    const name = `libib-cover-${Date.now()}.${safeExtension}`;
+    const destination = new File(Paths.cache, name);
+    await File.downloadFileAsync(url, destination);
+    const type =
+      safeExtension === 'webp'
+        ? 'image/webp'
+        : safeExtension === 'png'
+          ? 'image/png'
+          : safeExtension === 'gif'
+            ? 'image/gif'
+            : 'image/jpeg';
+    return { uri: destination.uri, name, type };
+  } catch {
+    return null;
+  }
+}
+
+function draftFromExternalBook(book: EnrichedBook): ReviewDraft {
+  const title = book.title.replace(/\s+/g, ' ').trim();
+  const tags = new Set<string>();
+  if (/dungeons?\s*&\s*dragons|\bd&d\b/i.test(title)) tags.add('Dungeons & Dragons');
+  if (/world of warcraft/i.test(title)) tags.add('World of Warcraft');
+  if (/alternate|alt cover/i.test(title)) tags.add('Alternate Cover');
+  tags.add('RPG');
+
+  return {
+    title,
+    creators: book.creators,
+    publisher: book.publisher,
+    publishDate: book.publishDate,
+    isbn13: book.isbn13,
+    isbn10: book.isbn10 ?? '',
+    description: book.description,
+    price: book.price,
+    tags: Array.from(tags).join(', '),
+    group: /dungeons?\s*&\s*dragons|\bd&d\b/i.test(title) ? 'Dungeons & Dragons' : '',
+    notes: book.sourceName ? `Source: ${book.sourceName}` : '',
+    lengthOf: '',
+    coverUrl: book.coverUrl,
+    sourceName: book.sourceName,
+    sourceUrl: book.sourceUrl,
+  };
+}
+
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <StatusBar style="light" />
+      <Root />
+    </SafeAreaProvider>
+  );
+}
+
+function Root() {
+  const [booting, setBooting] = useState(true);
+  const [session, setSession] = useState<LibibSession | null>(null);
+  const [library, setLibrary] = useState<LibibLibrary | null>(null);
+  const [libraries, setLibraries] = useState<LibibLibrary[] | null>(null);
+  const [loadingLibraries, setLoadingLibraries] = useState(false);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
+
+  useEffect(() => {
+    (async () => {
+      const [storedSession, storedLibrary] = await Promise.all([loadSession(), loadLibrary()]);
+      setSession(storedSession);
+      setLibrary(storedLibrary);
+      setBooting(false);
+    })();
+  }, []);
+
+  const refreshLibraries = useCallback(async (activeSession: LibibSession) => {
+    setLoadingLibraries(true);
+    setLibraryError(null);
+    try {
+      const next = await getLibraries(activeSession);
+      setLibraries(next);
+      if (next.length === 1) {
+        setLibrary(next[0]);
+        await saveLibrary(next[0]);
+      }
+    } catch (error) {
+      if (error instanceof LibibError && error.outcome === 'logout') {
+        await clearSession();
+        setSession(null);
+        return;
+      }
+      setLibraries([]);
+      setLibraryError(error instanceof Error ? error.message : 'Could not load collections.');
+    } finally {
+      setLoadingLibraries(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (session && !library && libraries === null) {
+      void refreshLibraries(session);
+    }
+  }, [session, library, libraries, refreshLibraries]);
+
+  const handleSignedIn = async (nextSession: LibibSession, initial: LibibLibrary[]) => {
+    await saveSession(nextSession);
+    setSession(nextSession);
+    setLibraries(initial);
+    setLibraryError(null);
+    if (initial.length === 1) {
+      setLibrary(initial[0]);
+      await saveLibrary(initial[0]);
+    }
+  };
+
+  const handleSelectLibrary = async (next: LibibLibrary) => {
+    setLibrary(next);
+    await saveLibrary(next);
+  };
+
+  const handleChangeLibrary = async () => {
+    await clearLibrary();
+    setLibrary(null);
+    setLibraries(null);
+    if (session) void refreshLibraries(session);
+  };
+
+  const handleLogout = async () => {
+    await Promise.all([clearSession(), clearLibrary()]);
+    setSession(null);
+    setLibrary(null);
+    setLibraries(null);
+  };
+
+  const handleCreateLibrary = async (title: string) => {
+    if (!session) return;
+    setLibraryError(null);
+    try {
+      await createLibrary(session, title);
+      await refreshLibraries(session);
+    } catch (error) {
+      setLibraryError(error instanceof Error ? error.message : 'Could not create a collection.');
+    }
+  };
+
+  if (booting) return <Loading label="Opening your library…" />;
+  if (!session) return <LoginScreen onSignedIn={handleSignedIn} />;
+
+  if (!library) {
+    return (
+      <LibraryScreen
+        libraries={libraries}
+        loading={loadingLibraries}
+        error={libraryError}
+        onSelect={handleSelectLibrary}
+        onRefresh={() => (session ? void refreshLibraries(session) : undefined)}
+        onCreate={handleCreateLibrary}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  return (
+    <ScannerScreen
+      session={session}
+      library={library}
+      onChangeLibrary={handleChangeLibrary}
+      onLogout={handleLogout}
+    />
+  );
+}
+
+function Loading({ label }: { label: string }) {
+  return (
+    <View style={styles.screen}>
+      <View style={styles.center}>
+        <ActivityIndicator color={colors.accent} size="large" />
+        <Text style={styles.loadingText}>{label}</Text>
+      </View>
+    </View>
+  );
+}
+
+function LoginScreen({
+  onSignedIn,
+}: {
+  onSignedIn: (session: LibibSession, libraries: LibibLibrary[]) => void | Promise<void>;
+}) {
+  const insets = useSafeAreaInsets();
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async () => {
+    if (!email.trim() || !password) {
+      setError('Enter your Libib email and password.');
+      return;
+    }
+
+    setBusy(true);
+    setError(null);
+
+    try {
+      const { session } = await login(email, password);
+      const libraries = await getLibraries(session);
+      await onSignedIn(session, libraries);
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : 'Sign-in failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <KeyboardAvoidingView
+      style={styles.screen}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      <ScrollView
+        contentContainerStyle={[
+          styles.loginContent,
+          { paddingTop: insets.top + 40, paddingBottom: insets.bottom + 24 },
+        ]}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={styles.brandMark}>
+          <View style={styles.brandDot} />
+          <Text style={styles.brand}>RPG Scanner</Text>
+        </View>
+
+        <Text style={styles.h1}>Scan role-playing books into Libib.</Text>
+        <Text style={styles.body}>
+          Faster than the stock app, with a fallback lookup for editions Libib does not know yet.
+        </Text>
+
+        <View style={styles.form}>
+          <Field
+            label="Libib email"
+            value={email}
+            onChangeText={setEmail}
+            placeholder="you@example.com"
+            keyboardType="email-address"
+            autoComplete="email"
+            textContentType="emailAddress"
+          />
+          <Field
+            label="Password"
+            value={password}
+            onChangeText={setPassword}
+            placeholder="Your Libib password"
+            secureTextEntry
+            autoComplete="password"
+            textContentType="password"
+            onSubmitEditing={() => void submit()}
+            returnKeyType="go"
+          />
+
+          {error ? <Text style={styles.error}>{error}</Text> : null}
+
+          <PrimaryButton label="Sign in to Libib" onPress={() => void submit()} loading={busy} />
+
+          <Text style={styles.finePrint}>
+            Your password goes straight to libib.com. Only the session is stored on this phone.
+          </Text>
+        </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+function LibraryScreen({
+  libraries,
+  loading,
+  error,
+  onSelect,
+  onRefresh,
+  onCreate,
+  onLogout,
+}: {
+  libraries: LibibLibrary[] | null;
+  loading: boolean;
+  error: string | null;
+  onSelect: (library: LibibLibrary) => void | Promise<void>;
+  onRefresh: () => void;
+  onCreate: (title: string) => void | Promise<void>;
+  onLogout: () => void;
+}) {
+  const insets = useSafeAreaInsets();
+  const [newTitle, setNewTitle] = useState('My Library');
+  const [creating, setCreating] = useState(false);
+
+  const create = async () => {
+    if (!newTitle.trim()) return;
+    setCreating(true);
+    await onCreate(newTitle);
+    setCreating(false);
+  };
+
+  return (
+    <View style={[styles.screen, { paddingTop: insets.top + 24 }]}>
+      <ScrollView contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}>
+        <Text style={styles.kicker}>Your collections</Text>
+        <Text style={styles.h1}>Pick where scans should go.</Text>
+
+        {loading || libraries === null ? (
+          <View style={styles.centerRow}>
+            <ActivityIndicator color={colors.accent} />
+            <Text style={styles.loadingText}>Loading collections…</Text>
+          </View>
+        ) : null}
+
+        {error ? <Text style={styles.error}>{error}</Text> : null}
+
+        {libraries?.map((item) => (
+          <Pressable
+            key={item.id}
+            onPress={() => void onSelect(item)}
+            style={({ pressed }) => [styles.libraryRow, pressed && styles.pressed]}
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={styles.libraryTitle}>{item.title}</Text>
+              <Text style={styles.libraryMeta}>
+                {item.unique_count} {item.unique_count === 1 ? 'item' : 'items'}
+                {item.language ? ` · ${item.language}` : ''}
+              </Text>
+            </View>
+            <Text style={styles.chevron}>›</Text>
+          </Pressable>
+        ))}
+
+        {libraries && libraries.length === 0 && !loading ? (
+          <View style={styles.emptyPanel}>
+            <Text style={styles.emptyTitle}>No collections yet</Text>
+            <Text style={styles.body}>
+              Create one here, or use the Libib website. Scans will be added to it.
+            </Text>
+            <Field label="Collection name" value={newTitle} onChangeText={setNewTitle} />
+            <PrimaryButton label="Create collection" onPress={() => void create()} loading={creating} />
+          </View>
+        ) : null}
+
+        <View style={styles.rowButtons}>
+          <PrimaryButton label="Refresh" variant="ghost" onPress={onRefresh} />
+          <PrimaryButton label="Log out" variant="ghost" onPress={onLogout} />
+        </View>
+      </ScrollView>
+    </View>
+  );
+}
+
+function ScannerScreen({
+  session,
+  library,
+  onChangeLibrary,
+  onLogout,
+}: {
+  session: LibibSession;
+  library: LibibLibrary;
+  onChangeLibrary: () => void;
+  onLogout: () => void;
+}) {
+  const insets = useSafeAreaInsets();
+  const [permission, requestPermission] = useCameraPermissions();
+  const [torch, setTorch] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<ScanResult | null>(null);
+  const [review, setReview] = useState<ReviewDraft | null>(null);
+  const [locked, setLocked] = useState(false);
+  const busyRef = useRef(false);
+  const lastScanRef = useRef<{ value: string; at: number } | null>(null);
+
+  const handleBarcode = useCallback(
+    async (raw: string) => {
+      const identifier = extractIdentifier(raw);
+      if (!identifier) {
+        setResult({
+          ean: 'QR',
+          state: 'error',
+          message: 'That QR code does not contain an ISBN or UPC.',
+        });
+        return;
+      }
+
+      const normalized = normalizeBarcode(identifier);
+      const code = normalized.isbn13 ?? normalized.digits;
+      if (!code) return;
+
+      if (busyRef.current) return;
+      if (lastScanRef.current?.value === code) return;
+      lastScanRef.current = { value: code, at: Date.now() };
+      setLocked(true);
+      busyRef.current = true;
+      setBusy(true);
+
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      setResult({ ean: normalized.isbn13 ?? code, state: 'working', message: 'Adding to Libib…' });
+
+      try {
+        const data = await addItemByBarcode(session, code, library.id);
+
+        if (data.outcome === 'success') {
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+          const message = typeof data.info === 'string' ? data.info : 'Added to your collection.';
+          setResult({ ean: normalized.isbn13 ?? code, state: 'added', message });
+          void addHistory({ ean: normalized.isbn13 ?? code, state: 'added', message, at: Date.now() });
+          return;
+        }
+
+        if (data.outcome === 'duplicate') {
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+          const message = typeof data.info === 'string' ? data.info : 'This item is already in the collection.';
+          setResult({ ean: normalized.isbn13 ?? code, state: 'duplicate', message });
+          void addHistory({
+            ean: normalized.isbn13 ?? code,
+            state: 'duplicate',
+            message,
+            at: Date.now(),
+          });
+          return;
+        }
+
+        const warning = data.error?.[0]?.warning ?? 'Libib could not add this item.';
+        setResult({
+          ean: normalized.isbn13 ?? code,
+          state: 'working',
+          message: 'Not in Libib. Checking RPG sources…',
+        });
+
+        const external = normalized.isbn13 ? await resolveExternalBook(normalized.isbn13) : null;
+
+        if (external) {
+          setReview(draftFromExternalBook(external));
+          setResult(null);
+          void addHistory({
+            ean: normalized.isbn13 ?? code,
+            state: 'not_found',
+            title: external.title,
+            message: warning,
+            at: Date.now(),
+          });
+          return;
+        }
+
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+        setResult({
+          ean: normalized.isbn13 ?? code,
+          state: 'not_found',
+          message: 'Not in Libib, and no third-party record was found for this ISBN.',
+        });
+        void addHistory({
+          ean: normalized.isbn13 ?? code,
+          state: 'not_found',
+          message: warning,
+          at: Date.now(),
+        });
+      } catch (error) {
+        if (error instanceof LibibError && error.outcome === 'logout') {
+          onLogout();
+          return;
+        }
+        const message = error instanceof Error ? error.message : 'Request failed.';
+        setResult({ ean: normalized.isbn13 ?? code, state: 'error', message });
+        void addHistory({ ean: normalized.isbn13 ?? code, state: 'error', message, at: Date.now() });
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+      } finally {
+        busyRef.current = false;
+        setBusy(false);
+      }
+    },
+    [library.id, onLogout, session],
+  );
+
+  if (review) {
+    return (
+      <ReviewScreen
+        session={session}
+        library={library}
+        initialDraft={review}
+        onCancel={() => setReview(null)}
+        onLogout={onLogout}
+        onAdded={(draft, coverUploaded) => {
+          setReview(null);
+          setResult({
+            ean: draft.isbn13,
+            state: 'added',
+            message: coverUploaded
+              ? 'Added to Libib with cover art.'
+              : 'Added to Libib, but the cover did not upload.',
+            title: draft.title,
+            coverUrl: draft.coverUrl,
+          });
+          void addHistory({
+            ean: draft.isbn13,
+            state: 'added',
+            title: draft.title,
+            message: coverUploaded ? 'Added with cover' : 'Added without cover',
+            at: Date.now(),
+          });
+        }}
+      />
+    );
+  }
+
+  if (!permission) return <Loading label="Preparing the camera…" />;
+
+  if (!permission.granted) {
+    return (
+      <View style={[styles.screen, { paddingTop: insets.top + 28, paddingBottom: insets.bottom + 16 }]}>
+        <Text style={styles.kicker}>Camera</Text>
+        <Text style={styles.h1}>Camera access is needed to scan.</Text>
+        <Text style={styles.body}>
+          Android will ask once. You can still type an ISBN/UPC below without the camera.
+        </Text>
+        <PrimaryButton
+          label="Allow camera"
+          onPress={() => void requestPermission()}
+          style={{ marginTop: 20 }}
+        />
+        <View style={{ flex: 1 }} />
+        <ManualEntry onSubmit={(value) => void handleBarcode(value)} disabled={busy} />
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.screen}>
+      <View style={[styles.topBar, { paddingTop: insets.top + 10 }]}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.brandSmall}>RPG Scanner</Text>
+          <Text style={styles.libraryName} numberOfLines={1}>
+            {library.title}
+          </Text>
+        </View>
+        <Pressable onPress={onChangeLibrary} style={styles.topAction}>
+          <Text style={styles.topActionText}>Collection</Text>
+        </Pressable>
+        <Pressable onPress={onLogout} style={styles.topAction}>
+          <Text style={styles.topActionText}>Log out</Text>
+        </Pressable>
+      </View>
+
+      <View style={styles.cameraWrap}>
+        <CameraView
+          style={StyleSheet.absoluteFill}
+          facing="back"
+          enableTorch={torch}
+          barcodeScannerSettings={{ barcodeTypes: BARCODE_TYPES }}
+          onBarcodeScanned={(scan: BarcodeScanningResult) => void handleBarcode(scan.data)}
+        />
+
+        <View pointerEvents="none" style={styles.cameraOverlay}>
+          <View style={styles.scanFrame}>
+            <View style={[styles.corner, styles.cornerTopLeft]} />
+            <View style={[styles.corner, styles.cornerTopRight]} />
+            <View style={[styles.corner, styles.cornerBottomLeft]} />
+            <View style={[styles.corner, styles.cornerBottomRight]} />
+          </View>
+          <Text style={styles.cameraHint}>Point at the barcode on the back cover</Text>
+        </View>
+
+        <Pressable
+          onPress={() => setTorch((value) => !value)}
+          style={[styles.torch, torch && styles.torchOn]}
+        >
+          <Text style={styles.torchText}>{torch ? 'Torch on' : 'Torch'}</Text>
+        </Pressable>
+
+        {busy ? (
+          <View pointerEvents="none" style={styles.busy}>
+            <ActivityIndicator color={colors.accent} />
+          </View>
+        ) : null}
+      </View>
+
+      <View style={[styles.bottom, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+        <ResultCard result={result} />
+        {locked && !busy ? (
+          <Pressable
+            onPress={() => {
+              lastScanRef.current = null;
+              setLocked(false);
+              setResult(null);
+            }}
+          >
+            <Text style={styles.rescan}>Scan next</Text>
+          </Pressable>
+        ) : null}
+        <ManualEntry onSubmit={(value) => void handleBarcode(value)} disabled={busy} />
+      </View>
+    </View>
+  );
+}
+
+function ReviewScreen({
+  session,
+  library,
+  initialDraft,
+  onCancel,
+  onAdded,
+  onLogout,
+}: {
+  session: LibibSession;
+  library: LibibLibrary;
+  initialDraft: ReviewDraft;
+  onCancel: () => void;
+  onAdded: (draft: ReviewDraft, coverUploaded: boolean) => void;
+  onLogout: () => void;
+}) {
+  const insets = useSafeAreaInsets();
+  const [draft, setDraft] = useState(initialDraft);
+  const [localCover, setLocalCover] = useState<CoverFile | null>(null);
+  const [joinId, setJoinId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (!busy) onCancel();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [busy, onCancel]);
+
+  const update = (key: keyof ReviewDraft, value: string) =>
+    setDraft((current) => ({ ...current, [key]: value }));
+
+  const coverUri = localCover?.uri ?? draft.coverUrl;
+
+  const takePhoto = async () => {
+    try {
+      const permission = await ImagePicker.requestCameraPermissionsAsync();
+      if (!permission.granted) {
+        setError('Camera permission is needed for a cover photo.');
+        return;
+      }
+      const result = await ImagePicker.launchCameraAsync({
+        mediaTypes: ['images'],
+        quality: 0.85,
+      });
+      if (!result.canceled && result.assets[0]) {
+        const asset = result.assets[0];
+        setLocalCover({
+          uri: asset.uri,
+          name: 'cover.jpg',
+          type: asset.mimeType ?? 'image/jpeg',
+        });
+      }
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : 'Could not open the camera.');
+    }
+  };
+
+  const submit = async () => {
+    if (!draft.title.trim()) {
+      setError('A title is required.');
+      return;
+    }
+
+    setBusy(true);
+    setError(null);
+
+    try {
+      let id = joinId;
+
+      if (!id) {
+        const created = await createManualEntry(session, library.id, {
+          title: draft.title,
+          creators: draft.creators,
+          publisher: draft.publisher,
+          publishDate: draft.publishDate,
+          isbn13: draft.isbn13,
+          isbn10: draft.isbn10,
+          description: draft.description,
+          price: draft.price,
+          tags: draft.tags,
+          group: draft.group,
+          notes: draft.notes,
+          lengthOf: draft.lengthOf,
+        });
+
+        const createdJoin = created.joinId;
+        if (!createdJoin) {
+          throw new LibibError(
+            'Libib created the item but did not return an id, so the cover cannot be attached.',
+          );
+        }
+        id = createdJoin;
+        setJoinId(createdJoin);
+      }
+
+      let cover = localCover;
+      if (!cover && draft.coverUrl) {
+        cover = await downloadCover(draft.coverUrl);
+      }
+
+      let coverUploaded = false;
+      if (cover) {
+        try {
+          await uploadCover(session, id, cover);
+          coverUploaded = true;
+        } catch (coverError) {
+          setError(
+            `Item added, but the cover failed: ${
+              coverError instanceof Error ? coverError.message : 'upload error'
+            }. Tap below to retry the cover.`,
+          );
+          setBusy(false);
+          return;
+        }
+      }
+
+      onAdded(draft, coverUploaded);
+    } catch (nextError) {
+      if (nextError instanceof LibibError && nextError.outcome === 'logout') {
+        onLogout();
+        return;
+      }
+      setError(nextError instanceof Error ? nextError.message : 'Could not add the item.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <KeyboardAvoidingView
+      style={styles.screen}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      <View style={[styles.topBar, { paddingTop: insets.top + 10 }]}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.brandSmall}>Review & add</Text>
+          <Text style={styles.libraryName} numberOfLines={1}>
+            {library.title}
+          </Text>
+        </View>
+        <Pressable onPress={onCancel} style={styles.topAction}>
+          <Text style={styles.backText}>‹ Back</Text>
+        </Pressable>
+      </View>
+
+      <ScrollView
+        contentContainerStyle={[styles.reviewContent, { paddingBottom: insets.bottom + 28 }]}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={styles.coverBlock}>
+          {coverUri ? (
+            <Image source={{ uri: coverUri }} style={styles.reviewCover} />
+          ) : (
+            <View style={[styles.reviewCover, styles.coverEmpty]}>
+              <Text style={styles.coverEmptyText}>No cover</Text>
+            </View>
+          )}
+          <PrimaryButton
+            label="Take cover photo"
+            variant="ghost"
+            onPress={() => void takePhoto()}
+          />
+        </View>
+
+        {draft.sourceName ? (
+          <Text style={styles.reviewSource}>
+            Metadata and cover from {draft.sourceName}. Check before adding.
+          </Text>
+        ) : null}
+
+        <Field
+          label="Title"
+          value={draft.title}
+          onChangeText={(value) => update('title', value)}
+          autoCapitalize="words"
+        />
+        <Field
+          label="Creators"
+          value={draft.creators}
+          onChangeText={(value) => update('creators', value)}
+          autoCapitalize="words"
+          placeholder="Comma separated"
+        />
+        <Field
+          label="Publisher"
+          value={draft.publisher}
+          onChangeText={(value) => update('publisher', value)}
+          autoCapitalize="words"
+        />
+        <Field
+          label="Publish date (YYYY-MM-DD)"
+          value={draft.publishDate}
+          onChangeText={(value) => update('publishDate', value)}
+          placeholder="2026-11-17"
+        />
+        <Field
+          label="ISBN-13"
+          value={draft.isbn13}
+          onChangeText={(value) => update('isbn13', value)}
+          keyboardType="number-pad"
+        />
+        <Field
+          label="ISBN-10"
+          value={draft.isbn10}
+          onChangeText={(value) => update('isbn10', value)}
+        />
+        <Field
+          label="Pages / length"
+          value={draft.lengthOf}
+          onChangeText={(value) => update('lengthOf', value)}
+          keyboardType="number-pad"
+        />
+        <Field
+          label="Price"
+          value={draft.price}
+          onChangeText={(value) => update('price', value)}
+          keyboardType="decimal-pad"
+        />
+        <Field
+          label="Description"
+          value={draft.description}
+          onChangeText={(value) => update('description', value)}
+          multiline
+          style={styles.textArea}
+        />
+        <Field
+          label="Tags"
+          value={draft.tags}
+          onChangeText={(value) => update('tags', value)}
+          placeholder="Comma separated"
+        />
+        <Field
+          label="Group / series"
+          value={draft.group}
+          onChangeText={(value) => update('group', value)}
+        />
+        <Field
+          label="Notes"
+          value={draft.notes}
+          onChangeText={(value) => update('notes', value)}
+          multiline
+          style={styles.textArea}
+        />
+
+        {error ? <Text style={styles.error}>{error}</Text> : null}
+
+        <PrimaryButton
+          label={joinId ? 'Retry cover upload' : 'Add to Libib'}
+          onPress={() => void submit()}
+          loading={busy}
+          disabled={!draft.title.trim()}
+        />
+        <PrimaryButton label="Back to scanner" variant="ghost" onPress={onCancel} />
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+function ResultCard({ result }: { result: ScanResult | null }) {
+  if (!result) {
+    return (
+      <View style={styles.resultCard}>
+        <Text style={styles.resultReady}>Ready to scan</Text>
+        <Text style={styles.resultMuted}>EAN-13, UPC-A, ISBN-10</Text>
+      </View>
+    );
+  }
+
+  const tone =
+    result.state === 'added'
+      ? colors.success
+      : result.state === 'duplicate'
+        ? colors.warning
+        : result.state === 'error'
+          ? colors.error
+          : result.state === 'not_found'
+            ? colors.warning
+            : colors.accent;
+
+  const label =
+    result.state === 'added'
+      ? 'Added'
+      : result.state === 'duplicate'
+        ? 'Already there'
+        : result.state === 'error'
+          ? 'Error'
+          : result.state === 'not_found'
+            ? 'Not in Libib'
+            : 'Working';
+
+  return (
+    <View style={[styles.resultCard, { borderColor: tone }]}>
+      <View style={styles.resultHeader}>
+        <View style={[styles.statusDot, { backgroundColor: tone }]} />
+        <Text style={[styles.resultState, { color: tone }]}>{label}</Text>
+        <Text style={styles.resultEan}>{result.ean}</Text>
+      </View>
+      <Text style={styles.resultMessage}>{result.message}</Text>
+
+      {result.title || result.coverUrl ? (
+        <View style={styles.bookRow}>
+          {result.coverUrl ? (
+            <Image source={{ uri: result.coverUrl }} style={styles.cover} />
+          ) : (
+            <View style={[styles.cover, styles.coverEmpty]}>
+              <Text style={styles.coverEmptyText}>?</Text>
+            </View>
+          )}
+          <View style={{ flex: 1 }}>
+            <Text style={styles.bookTitle} numberOfLines={2}>
+              {result.title ?? 'Added item'}
+            </Text>
+            <Text style={styles.bookSource}>Added to Libib</Text>
+          </View>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function ManualEntry({
+  onSubmit,
+  disabled,
+}: {
+  onSubmit: (value: string) => void;
+  disabled?: boolean;
+}) {
+  const [value, setValue] = useState('');
+
+  const submit = () => {
+    const trimmed = value.trim();
+    if (!trimmed) return;
+    setValue('');
+    onSubmit(trimmed);
+  };
+
+  return (
+    <View style={styles.manualRow}>
+      <TextInput
+        value={value}
+        onChangeText={setValue}
+        placeholder="Type an ISBN or UPC"
+        placeholderTextColor={colors.muted}
+        keyboardType="number-pad"
+        autoCorrect={false}
+        style={styles.manualInput}
+        onSubmitEditing={submit}
+        returnKeyType="done"
+      />
+      <Pressable
+        onPress={submit}
+        disabled={disabled}
+        style={[styles.manualButton, disabled && styles.disabled]}
+      >
+        <Text style={styles.manualButtonText}>Add</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function Field({ label, ...props }: TextInputProps & { label: string }) {
+  return (
+    <View style={styles.field}>
+      <Text style={styles.fieldLabel}>{label}</Text>
+      <TextInput
+        {...props}
+        placeholderTextColor={colors.muted}
+        autoCapitalize={props.autoCapitalize ?? 'none'}
+        style={[styles.input, props.style]}
+      />
+    </View>
+  );
+}
+
+function PrimaryButton({
+  label,
+  onPress,
+  loading,
+  disabled,
+  variant = 'primary',
+  style,
+}: {
+  label: string;
+  onPress: () => void;
+  loading?: boolean;
+  disabled?: boolean;
+  variant?: 'primary' | 'ghost';
+  style?: object;
+}) {
+  const isDisabled = disabled || loading;
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={isDisabled}
+      style={({ pressed }) => [
+        styles.button,
+        variant === 'ghost' && styles.buttonGhost,
+        isDisabled && styles.disabled,
+        pressed && !isDisabled && styles.pressed,
+        style,
+      ]}
+    >
+      {loading ? (
+        <ActivityIndicator color={variant === 'primary' ? colors.accentInk : colors.accent} />
+      ) : (
+        <Text style={[styles.buttonText, variant === 'ghost' && styles.buttonGhostText]}>{label}</Text>
+      )}
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: {
+    flex: 1,
+    backgroundColor: colors.bg,
+  },
+  center: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+  },
+  centerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 18,
+  },
+  loadingText: {
+    color: colors.muted,
+    fontSize: 14,
+  },
+  loginContent: {
+    flexGrow: 1,
+    paddingHorizontal: 24,
+  },
+  brandMark: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 28,
+  },
+  brandDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: colors.accent,
+  },
+  brand: {
+    color: colors.text,
+    fontSize: 20,
+    fontWeight: '700',
+    letterSpacing: 0.2,
+  },
+  brandSmall: {
+    color: colors.text,
+    fontSize: 16,
+    fontWeight: '700',
+    letterSpacing: 0.2,
+  },
+  kicker: {
+    color: colors.accent,
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 1.4,
+    textTransform: 'uppercase',
+    marginBottom: 8,
+  },
+  h1: {
+    color: colors.text,
+    fontSize: 28,
+    lineHeight: 34,
+    fontWeight: '700',
+    marginBottom: 12,
+  },
+  body: {
+    color: colors.muted,
+    fontSize: 15,
+    lineHeight: 22,
+  },
+  form: {
+    marginTop: 28,
+    gap: 16,
+  },
+  finePrint: {
+    color: colors.muted,
+    fontSize: 12,
+    lineHeight: 18,
+    marginTop: 4,
+  },
+  field: {
+    gap: 6,
+  },
+  fieldLabel: {
+    color: colors.muted,
+    fontSize: 12,
+    fontWeight: '600',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+  },
+  input: {
+    backgroundColor: colors.panel,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    color: colors.text,
+    fontSize: 16,
+  },
+  error: {
+    color: colors.error,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  button: {
+    backgroundColor: colors.accent,
+    borderRadius: radius.md,
+    paddingVertical: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 52,
+  },
+  buttonGhost: {
+    backgroundColor: 'transparent',
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  buttonText: {
+    color: colors.accentInk,
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  buttonGhostText: {
+    color: colors.text,
+  },
+  disabled: {
+    opacity: 0.45,
+  },
+  pressed: {
+    opacity: 0.82,
+  },
+  rowButtons: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 24,
+  },
+  libraryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.panel,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    paddingHorizontal: 16,
+    paddingVertical: 15,
+    marginTop: 10,
+  },
+  libraryTitle: {
+    color: colors.text,
+    fontSize: 16,
+    fontWeight: '600',
+  },
+  libraryMeta: {
+    color: colors.muted,
+    fontSize: 13,
+    marginTop: 4,
+  },
+  chevron: {
+    color: colors.accent,
+    fontSize: 24,
+    marginLeft: 12,
+  },
+  emptyPanel: {
+    backgroundColor: colors.panel,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.lg,
+    padding: 18,
+    marginTop: 18,
+    gap: 12,
+  },
+  emptyTitle: {
+    color: colors.text,
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    paddingHorizontal: 14,
+    paddingBottom: 10,
+    gap: 4,
+  },
+  libraryName: {
+    color: colors.accent,
+    fontSize: 12,
+    marginTop: 2,
+    fontWeight: '600',
+  },
+  topAction: {
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+  },
+  topActionText: {
+    color: colors.muted,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  backText: {
+    color: colors.accent,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  cameraWrap: {
+    flex: 1,
+    minHeight: 260,
+    backgroundColor: '#000',
+    overflow: 'hidden',
+  },
+  cameraOverlay: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  scanFrame: {
+    width: '78%',
+    height: 170,
+    borderRadius: 18,
+    backgroundColor: 'rgba(75,193,210,0.06)',
+  },
+  corner: {
+    position: 'absolute',
+    width: 26,
+    height: 26,
+    borderColor: colors.accent,
+  },
+  cornerTopLeft: {
+    top: -2,
+    left: -2,
+    borderTopWidth: 3,
+    borderLeftWidth: 3,
+    borderTopLeftRadius: 14,
+  },
+  cornerTopRight: {
+    top: -2,
+    right: -2,
+    borderTopWidth: 3,
+    borderRightWidth: 3,
+    borderTopRightRadius: 14,
+  },
+  cornerBottomLeft: {
+    bottom: -2,
+    left: -2,
+    borderBottomWidth: 3,
+    borderLeftWidth: 3,
+    borderBottomLeftRadius: 14,
+  },
+  cornerBottomRight: {
+    bottom: -2,
+    right: -2,
+    borderBottomWidth: 3,
+    borderRightWidth: 3,
+    borderBottomRightRadius: 14,
+  },
+  cameraHint: {
+    marginTop: 16,
+    color: colors.white,
+    fontSize: 13,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    overflow: 'hidden',
+  },
+  torch: {
+    position: 'absolute',
+    right: 14,
+    bottom: 14,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.25)',
+    borderRadius: radius.pill,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  torchOn: {
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
+  },
+  torchText: {
+    color: colors.white,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  busy: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(0,0,0,0.4)',
+  },
+  bottom: {
+    paddingHorizontal: 14,
+    paddingTop: 12,
+    gap: 10,
+    backgroundColor: colors.bg,
+  },
+  resultCard: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.panel,
+    borderRadius: radius.md,
+    padding: 14,
+  },
+  resultHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  statusDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  resultState: {
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 1.1,
+    textTransform: 'uppercase',
+  },
+  resultEan: {
+    marginLeft: 'auto',
+    color: colors.muted,
+    fontSize: 12,
+    fontVariant: ['tabular-nums'],
+  },
+  resultReady: {
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  resultMuted: {
+    color: colors.muted,
+    fontSize: 12,
+    marginTop: 4,
+  },
+  resultMessage: {
+    color: colors.text,
+    fontSize: 14,
+    lineHeight: 20,
+    marginTop: 8,
+  },
+  bookRow: {
+    flexDirection: 'row',
+    gap: 12,
+    marginTop: 12,
+  },
+  cover: {
+    width: 56,
+    height: 80,
+    borderRadius: radius.sm,
+    backgroundColor: colors.panelAlt,
+  },
+  coverEmpty: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  coverEmptyText: {
+    color: colors.muted,
+    fontSize: 20,
+  },
+  bookTitle: {
+    color: colors.text,
+    fontSize: 14,
+    fontWeight: '600',
+    lineHeight: 19,
+  },
+  bookMeta: {
+    color: colors.muted,
+    fontSize: 12,
+    marginTop: 3,
+  },
+  bookSource: {
+    color: colors.accent,
+    fontSize: 11,
+    marginTop: 6,
+    fontWeight: '600',
+  },
+  manualRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  manualInput: {
+    flex: 1,
+    backgroundColor: colors.panel,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    color: colors.text,
+    fontSize: 16,
+  },
+  manualButton: {
+    backgroundColor: colors.accent,
+    borderRadius: radius.md,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  manualButtonText: {
+    color: colors.accentInk,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  reviewContent: {
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    gap: 14,
+  },
+  coverBlock: {
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 4,
+  },
+  reviewCover: {
+    width: 150,
+    height: 205,
+    borderRadius: radius.md,
+    backgroundColor: colors.panelAlt,
+  },
+  reviewSource: {
+    color: colors.muted,
+    fontSize: 12,
+    lineHeight: 17,
+    textAlign: 'center',
+    marginBottom: 4,
+  },
+  textArea: {
+    minHeight: 96,
+    textAlignVertical: 'top',
+  },
+  rescan: {
+    color: colors.accent,
+    fontSize: 13,
+    fontWeight: '700',
+    textAlign: 'center',
+    paddingVertical: 4,
+  },
+});

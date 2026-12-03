@@ -1,0 +1,42 @@
+{
+  "expo": {
+    "name": "RPG Scanner",
+    "slug": "libib-helper",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "scheme": "libibhelper",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.libibhelper.app",
+      "infoPlist": {
+        "NSCameraUsageDescription": "RPG Scanner uses the camera to scan book barcodes."
+      }
+    },
+    "android": {
+      "package": "com.libibhelper.app",
+      "versionCode": 1,
+      "permissions": ["CAMERA"],
+      "adaptiveIcon": {
+        "backgroundColor": "#0B1113",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow RPG Scanner to scan book barcodes."
+        }
+      ]
+    ]
+  }
+}
