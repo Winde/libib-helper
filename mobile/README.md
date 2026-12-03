@@ -68,6 +68,14 @@ Upload the resulting `.aab` to Play Console → Internal testing.
 - `9780786970117` — the alt-cover edition used during development. It is already in **RPG Test** from the API probe, so delete it in Libib first if you want to exercise the enrichment flow again.
 - Any RPG ISBN Libib does not know → third-party lookup → pre-filled review → add with cover.
 
+## Tags
+
+Tags are lowercased, trimmed and deduplicated before they are sent to Libib. A language tag is always added for manual entries (`english`, `spanish`, `french`, …). The language comes from the retailer page, falls back to the collection language, and can be corrected in the review form.
+
+## Release notes
+
+The `Android APK` workflow builds the release body from commit subjects between the previous tag and the new tag. `feat:`, `fix:` and other commit subjects become the release notes; no separate changelog file is needed.
+
 ## Notes
 
 - The third-party lookup is best-effort: it searches the web, prefers RPG/hobby shops, and extracts Open Graph/JSON-LD data. Retailer pages change, and the review form is the safety net.

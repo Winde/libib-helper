@@ -1,3 +1,5 @@
+import { languageLabel } from './tags';
+
 export interface EnrichedBook {
   title: string;
   creators: string;
@@ -10,6 +12,7 @@ export interface EnrichedBook {
   sourceName: string;
   isbn13: string;
   isbn10?: string;
+  language?: string;
 }
 
 interface SearchResult {
@@ -203,6 +206,7 @@ interface ExtractedPage {
   price: string;
   brand: string;
   published: string;
+  language: string;
 }
 
 function extractPage(html: string, pageUrl: string, fallbackTitle: string, fallbackSnippet: string): ExtractedPage {
@@ -210,6 +214,9 @@ function extractPage(html: string, pageUrl: string, fallbackTitle: string, fallb
   const rawOffers = product.offers;
   const offers = ((Array.isArray(rawOffers) ? rawOffers[0] : rawOffers) ?? {}) as Record<string, unknown>;
   const brand = (product.brand as Record<string, unknown> | undefined)?.name;
+  const htmlLang = html.match(/<html[^>]+lang=["']([^"']+)["']/i)?.[1];
+  const locale = meta(html, 'og:locale');
+  const language = languageLabel(htmlLang ?? locale ?? '');
 
   const title =
     meta(html, 'og:title') ??
@@ -277,6 +284,7 @@ function extractPage(html: string, pageUrl: string, fallbackTitle: string, fallb
     price,
     brand: typeof brand === 'string' ? brand : '',
     published,
+    language,
   };
 }
 
@@ -377,6 +385,7 @@ export async function resolveExternalBook(isbn13: string): Promise<EnrichedBook 
       sourceName: result.host,
       isbn13,
       isbn10: isbn10From13(isbn13),
+      language: page.language,
     };
 
     if (!best || (!best.coverUrl && candidate.coverUrl)) best = candidate;

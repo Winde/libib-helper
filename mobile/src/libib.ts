@@ -1,6 +1,7 @@
+import { normalizeTags } from './tags';
+
 const BASE_URL = 'https://www.libib.com';
 const APP_VERSION = '62000';
-
 export interface LibibSession {
   token: string;
   accountId: number;
@@ -395,6 +396,7 @@ export interface ManualEntryDraft {
   description?: string;
   price?: string;
   tags?: string;
+  language?: string;
   group?: string;
   notes?: string;
   lengthOf?: string;
@@ -408,6 +410,7 @@ export async function createManualEntry(
   await setActiveLibrary(session, libraryId);
   const maisc = await fetchManualEntryToken(session);
   const [year = '', month = '', day = ''] = draft.publishDate.split('-');
+  const tags = normalizeTags([...(draft.tags ?? '').split(','), draft.language ?? '']);
 
   const fields: Record<string, string> = {
     'manual-entry-type': 'book',
@@ -424,7 +427,7 @@ export async function createManualEntry(
     upc_isbn10: draft.isbn10 ?? '',
     length_of: draft.lengthOf ?? '',
     price: draft.price ?? '',
-    tags: draft.tags ?? '',
+    tags: tags.join(', '),
     group: draft.group ?? '',
     notes: draft.notes ?? '',
     'manual-entry-submit': 'Submit',

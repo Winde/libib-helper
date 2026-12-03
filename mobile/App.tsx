@@ -37,6 +37,7 @@ import {
 } from './src/libib';
 import { extractIdentifier, normalizeBarcode } from './src/isbn';
 import { resolveExternalBook, type EnrichedBook } from './src/enrichment';
+import { LANGUAGES, languageLabel, replaceLanguageTag, tagsToText } from './src/tags';
 import { checkForUpdate, downloadAndInstallUpdate, type AppUpdate } from './src/updater';
 import { File, Paths } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
@@ -73,6 +74,7 @@ interface ReviewDraft {
   description: string;
   price: string;
   tags: string;
+  language: string;
   group: string;
   notes: string;
   lengthOf: string;
@@ -103,13 +105,15 @@ async function downloadCover(url: string): Promise<CoverFile | null> {
   }
 }
 
-function draftFromExternalBook(book: EnrichedBook): ReviewDraft {
+function draftFromExternalBook(book: EnrichedBook, fallbackLanguage = ''): ReviewDraft {
   const title = book.title.replace(/\s+/g, ' ').trim();
+  const language = languageLabel(book.language ?? fallbackLanguage);
   const tags = new Set<string>();
-  if (/dungeons?\s*&\s*dragons|\bd&d\b/i.test(title)) tags.add('Dungeons & Dragons');
-  if (/world of warcraft/i.test(title)) tags.add('World of Warcraft');
-  if (/alternate|alt cover/i.test(title)) tags.add('Alternate Cover');
-  tags.add('RPG');
+  if (/dungeons?\s*&\s*dragons|\bd&d\b/i.test(title)) tags.add('dungeons & dragons');
+  if (/world of warcraft/i.test(title)) tags.add('world of warcraft');
+  if (/alternate|alt cover/i.test(title)) tags.add('alternate cover');
+  tags.add('rpg');
+  if (language) tags.add(language);
 
   return {
     title,
@@ -120,7 +124,8 @@ function draftFromExternalBook(book: EnrichedBook): ReviewDraft {
     isbn10: book.isbn10 ?? '',
     description: book.description,
     price: book.price,
-    tags: Array.from(tags).join(', '),
+    tags: tagsToText(Array.from(tags)),
+    language,
     group: /dungeons?\s*&\s*dragons|\bd&d\b/i.test(title) ? 'Dungeons & Dragons' : '',
     notes: book.sourceName ? `Source: ${book.sourceName}` : '',
     lengthOf: '',
@@ -547,7 +552,7 @@ function ScannerScreen({
         const external = normalized.isbn13 ? await resolveExternalBook(normalized.isbn13) : null;
 
         if (external) {
-          setReview(draftFromExternalBook(external));
+          setReview(draftFromExternalBook(external, library.language ?? ''));
           setResult(null);
           void addHistory({
             ean: normalized.isbn13 ?? code,
@@ -818,6 +823,7 @@ function ReviewScreen({
           description: draft.description,
           price: draft.price,
           tags: draft.tags,
+          language: draft.language,
           group: draft.group,
           notes: draft.notes,
           lengthOf: draft.lengthOf,
@@ -929,6 +935,37 @@ function ReviewScreen({
           onChangeText={(value) => update('publisher', value)}
           autoCapitalize="words"
         />
+
+        <View style={styles.field}>
+          <Text style={styles.fieldLabel}>Language</Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.chipRow}
+          >
+            {LANGUAGES.map((option) => {
+              const active = draft.language === option.label;
+              return (
+                <Pressable
+                  key={option.code}
+                  onPress={() =>
+                    setDraft((current) => ({
+                      ...current,
+                      language: option.label,
+                      tags: replaceLanguageTag(current.tags, option.label),
+                    }))
+                  }
+                  style={[styles.chip, active && styles.chipActive]}
+                >
+                  <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                    {option.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </View>
+
         <Field
           label="Publish date (YYYY-MM-DD)"
           value={draft.publishDate}
@@ -1250,6 +1287,32 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     letterSpacing: 0.6,
     textTransform: 'uppercase',
+  },
+  chipRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingVertical: 2,
+    paddingRight: 4,
+  },
+  chip: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.panel,
+    borderRadius: radius.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  chipActive: {
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
+  },
+  chipText: {
+    color: colors.muted,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  chipTextActive: {
+    color: colors.accentInk,
   },
   input: {
     backgroundColor: colors.panel,
