@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   BackHandler,
   Image,
   KeyboardAvoidingView,
   Linking,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -38,7 +40,7 @@ import {
 import { extractIdentifier, normalizeBarcode } from './src/isbn';
 import { resolveExternalBook, type EnrichedBook } from './src/enrichment';
 import { LANGUAGES, languageLabel, replaceLanguageTag, tagsToText } from './src/tags';
-import { checkForUpdate, downloadAndInstallUpdate, type AppUpdate } from './src/updater';
+import { checkForUpdate, checkForUpdateDetailed, downloadAndInstallUpdate, type AppUpdate } from './src/updater';
 import { File, Paths } from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import {
@@ -464,6 +466,8 @@ function ScannerScreen({
   const [update, setUpdate] = useState<AppUpdate | null>(null);
   const [updating, setUpdating] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [showNotes, setShowNotes] = useState(false);
   const busyRef = useRef(false);
   const lastScanRef = useRef<{ value: string; at: number } | null>(null);
 
@@ -489,6 +493,27 @@ function ScannerScreen({
       setUpdateError(error instanceof Error ? error.message : 'Could not start the update.');
     } finally {
       setUpdating(false);
+    }
+  };
+
+  const checkUpdates = async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    try {
+      const result = await checkForUpdateDetailed();
+      if (result.update) {
+        setUpdate(result.update);
+        Alert.alert(
+          'Update available',
+          `v${result.update.version} is ready. Open What's new to review the changes.`,
+        );
+      } else if (result.error) {
+        Alert.alert('Updates', result.message ?? 'Could not check for updates.');
+      } else {
+        Alert.alert('Updates', result.message ?? 'You are on the latest version.');
+      }
+    } finally {
+      setCheckingUpdate(false);
     }
   };
 
@@ -654,6 +679,13 @@ function ScannerScreen({
             {library.title}
           </Text>
         </View>
+        <Pressable
+          onPress={() => void checkUpdates()}
+          style={styles.topAction}
+          disabled={checkingUpdate}
+        >
+          <Text style={styles.topActionText}>{checkingUpdate ? 'Checking…' : 'Updates'}</Text>
+        </Pressable>
         <Pressable onPress={onChangeLibrary} style={styles.topAction}>
           <Text style={styles.topActionText}>Collection</Text>
         </Pressable>
@@ -666,12 +698,8 @@ function ScannerScreen({
         <View style={styles.updateBanner}>
           <View style={{ flex: 1 }}>
             <Text style={styles.updateTitle}>Update v{update.version} available</Text>
-            <Pressable
-              onPress={() => {
-                void Linking.openURL(update.releaseUrl).catch(() => {});
-              }}
-            >
-              <Text style={styles.updateNotes}>Release notes</Text>
+            <Pressable onPress={() => setShowNotes(true)}>
+              <Text style={styles.updateNotes}>What's new</Text>
             </Pressable>
             {updateError ? <Text style={styles.updateError}>{updateError}</Text> : null}
           </View>
@@ -737,6 +765,60 @@ function ScannerScreen({
         ) : null}
         <ManualEntry onSubmit={(value) => void handleBarcode(value)} disabled={busy} />
       </View>
+
+      <Modal
+        visible={showNotes && Boolean(update)}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setShowNotes(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>What's new</Text>
+            <ScrollView style={styles.modalScroll} contentContainerStyle={{ paddingBottom: 8 }}>
+              {update && update.releases.length > 0 ? (
+                update.releases.map((release) => (
+                  <View key={release.version} style={styles.modalRelease}>
+                    <Text style={styles.modalVersion}>v{release.version}</Text>
+                    <Text style={styles.modalNotes}>
+                      {(release.notes || '').replace(/^##\s+[^\n]*\n+/, '').trim() ||
+                        'No release notes.'}
+                    </Text>
+                  </View>
+                ))
+              ) : (
+                <Text style={styles.modalNotes}>{update?.notes || 'No release notes.'}</Text>
+              )}
+            </ScrollView>
+
+            <Pressable
+              onPress={() => {
+                if (update) void Linking.openURL(update.releaseUrl).catch(() => {});
+              }}
+            >
+              <Text style={styles.modalLink}>Open on GitHub</Text>
+            </Pressable>
+
+            <View style={styles.modalActions}>
+              <PrimaryButton
+                label="Not now"
+                variant="ghost"
+                onPress={() => setShowNotes(false)}
+                style={{ flex: 1 }}
+              />
+              <PrimaryButton
+                label="Install"
+                onPress={() => {
+                  setShowNotes(false);
+                  void installUpdate();
+                }}
+                loading={updating}
+                style={{ flex: 1 }}
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -1484,6 +1566,54 @@ const styles = StyleSheet.create({
     color: colors.accentInk,
     fontSize: 13,
     fontWeight: '700',
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.72)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    backgroundColor: colors.panel,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 18,
+    maxHeight: '85%',
+  },
+  modalTitle: {
+    color: colors.text,
+    fontSize: 20,
+    fontWeight: '700',
+    marginBottom: 12,
+  },
+  modalScroll: {
+    maxHeight: 420,
+  },
+  modalRelease: {
+    marginBottom: 16,
+  },
+  modalVersion: {
+    color: colors.accent,
+    fontSize: 14,
+    fontWeight: '700',
+    marginBottom: 4,
+  },
+  modalNotes: {
+    color: colors.muted,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  modalLink: {
+    color: colors.accent,
+    fontSize: 13,
+    fontWeight: '600',
+    marginTop: 4,
+  },
+  modalActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 14,
   },
   cameraWrap: {
     flex: 1,

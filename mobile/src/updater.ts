@@ -5,13 +5,20 @@ import * as IntentLauncher from 'expo-intent-launcher';
 import { Platform } from 'react-native';
 
 const REPO = 'Winde/libib-helper';
-const RELEASES_API = `https://api.github.com/repos/${REPO}/releases/latest`;
+const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=20`;
+
+export interface UpdateRelease {
+  version: string;
+  notes: string;
+  releaseUrl: string;
+}
 
 export interface AppUpdate {
   version: string;
   apkUrl: string;
   releaseUrl: string;
   notes: string;
+  releases: UpdateRelease[];
 }
 
 function isExpoGo(): boolean {
@@ -36,11 +43,29 @@ function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-export async function checkForUpdate(): Promise<AppUpdate | null> {
-  if (Platform.OS !== 'android' || isExpoGo()) return null;
+export interface UpdateCheckResult {
+  update: AppUpdate | null;
+  error: boolean;
+  message?: string;
+}
+
+export async function checkForUpdateDetailed(): Promise<UpdateCheckResult> {
+  if (Platform.OS !== 'android') {
+    return { update: null, error: false, message: 'Updates are only supported on Android.' };
+  }
+
+  if (isExpoGo()) {
+    return {
+      update: null,
+      error: false,
+      message: 'In-app updates require the installed APK, not Expo Go.',
+    };
+  }
 
   const current = Application.nativeApplicationVersion;
-  if (!current) return null;
+  if (!current) {
+    return { update: null, error: true, message: 'Could not read the installed app version.' };
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
@@ -53,38 +78,80 @@ export async function checkForUpdate(): Promise<AppUpdate | null> {
         'User-Agent': 'RPG-Scanner',
       },
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      return {
+        update: null,
+        error: true,
+        message: `GitHub returned HTTP ${response.status}.`,
+      };
+    }
 
-    const release = (await response.json()) as {
+    const releases = (await response.json()) as {
       tag_name?: string;
       html_url?: string;
       body?: string;
+      draft?: boolean;
+      prerelease?: boolean;
       assets?: { name?: string; browser_download_url?: string }[];
-    };
+    }[];
 
-    const version = (release.tag_name ?? '').replace(/^v/i, '');
-    if (!version || compareVersions(version, current) <= 0) return null;
+    const candidates = releases
+      .filter((release) => !release.draft && !release.prerelease)
+      .map((release) => {
+        const version = (release.tag_name ?? '').replace(/^v/i, '');
+        const asset = (release.assets ?? []).find(
+          (entry) =>
+            typeof entry.name === 'string' &&
+            entry.name.toLowerCase().endsWith('.apk') &&
+            typeof entry.browser_download_url === 'string',
+        );
+        return { release, version, asset };
+      })
+      .filter((entry) => Boolean(entry.version && entry.asset?.browser_download_url))
+      .sort((a, b) => compareVersions(a.version, b.version));
 
-    const asset = (release.assets ?? []).find(
-      (entry) =>
-        typeof entry.name === 'string' &&
-        entry.name.toLowerCase().endsWith('.apk') &&
-        typeof entry.browser_download_url === 'string',
-    );
+    if (candidates.length === 0) {
+      return { update: null, error: true, message: 'No published release has an APK asset.' };
+    }
 
-    if (!asset?.browser_download_url) return null;
+    const newer = candidates.filter((entry) => compareVersions(entry.version, current) > 0);
+    if (newer.length === 0) {
+      return { update: null, error: false, message: `You are on the latest version (${current}).` };
+    }
+
+    const latest = newer[newer.length - 1];
+    if (!latest.asset?.browser_download_url) {
+      return { update: null, error: true, message: 'The newest release has no APK asset.' };
+    }
+
+    const releasesForUpdate: UpdateRelease[] = newer.map((entry) => ({
+      version: entry.version,
+      notes: entry.release.body ?? '',
+      releaseUrl: entry.release.html_url ?? `https://github.com/${REPO}/releases`,
+    }));
 
     return {
-      version,
-      apkUrl: asset.browser_download_url,
-      releaseUrl: release.html_url ?? `https://github.com/${REPO}/releases`,
-      notes: release.body ?? '',
+      update: {
+        version: latest.version,
+        apkUrl: latest.asset.browser_download_url,
+        releaseUrl: latest.release.html_url ?? `https://github.com/${REPO}/releases`,
+        notes: releasesForUpdate
+          .map((entry) => `## v${entry.version}\n${entry.notes || 'No release notes.'}`)
+          .join('\n\n'),
+        releases: releasesForUpdate,
+      },
+      error: false,
     };
   } catch {
-    return null;
+    return { update: null, error: true, message: 'Could not reach GitHub Releases.' };
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function checkForUpdate(): Promise<AppUpdate | null> {
+  const result = await checkForUpdateDetailed();
+  return result.update;
 }
 
 export async function downloadAndInstallUpdate(update: AppUpdate): Promise<void> {
