@@ -380,7 +380,13 @@ function LibraryScreen({
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top + 24 }]}>
-      <ScrollView contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}>
+      <ScrollView
+        contentContainerStyle={{
+          paddingHorizontal: 20,
+          paddingTop: 8,
+          paddingBottom: insets.bottom + 24,
+        }}
+      >
         <Text style={styles.kicker}>Your collections</Text>
         <Text style={styles.h1}>Pick where scans should go.</Text>
 
@@ -422,8 +428,8 @@ function LibraryScreen({
         ) : null}
 
         <View style={styles.rowButtons}>
-          <PrimaryButton label="Refresh" variant="ghost" onPress={onRefresh} />
-          <PrimaryButton label="Log out" variant="ghost" onPress={onLogout} />
+          <PrimaryButton label="Refresh" variant="ghost" onPress={onRefresh} style={{ flex: 1 }} />
+          <PrimaryButton label="Log out" variant="ghost" onPress={onLogout} style={{ flex: 1 }} />
         </View>
       </ScrollView>
     </View>
@@ -850,6 +856,8 @@ function ReviewScreen({
           value={draft.title}
           onChangeText={(value) => update('title', value)}
           autoCapitalize="words"
+          multiline
+          style={styles.titleInput}
         />
         <Field
           label="Creators"
@@ -1035,12 +1043,23 @@ function ManualEntry({
   );
 }
 
-function Field({ label, ...props }: TextInputProps & { label: string }) {
+function Field({ label, onFocus, onBlur, ...props }: TextInputProps & { label: string }) {
+  const [focused, setFocused] = useState(false);
+
   return (
     <View style={styles.field}>
       <Text style={styles.fieldLabel}>{label}</Text>
       <TextInput
         {...props}
+        onFocus={(event) => {
+          setFocused(true);
+          onFocus?.(event);
+        }}
+        onBlur={(event) => {
+          setFocused(false);
+          onBlur?.(event);
+        }}
+        selection={focused ? undefined : { start: 0, end: 0 }}
         placeholderTextColor={colors.muted}
         autoCapitalize={props.autoCapitalize ?? 'none'}
         style={[styles.input, props.style]}
@@ -1194,12 +1213,13 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accent,
     borderRadius: radius.md,
     paddingVertical: 15,
+    paddingHorizontal: 18,
     alignItems: 'center',
     justifyContent: 'center',
     minHeight: 52,
   },
   buttonGhost: {
-    backgroundColor: 'transparent',
+    backgroundColor: colors.panel,
     borderWidth: 1,
     borderColor: colors.border,
   },
@@ -1207,6 +1227,7 @@ const styles = StyleSheet.create({
     color: colors.accentInk,
     fontSize: 16,
     fontWeight: '700',
+    textAlign: 'center',
   },
   buttonGhostText: {
     color: colors.text,
@@ -1491,7 +1512,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   reviewContent: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 20,
     paddingTop: 8,
     gap: 14,
   },
@@ -1515,6 +1536,10 @@ const styles = StyleSheet.create({
   },
   textArea: {
     minHeight: 96,
+    textAlignVertical: 'top',
+  },
+  titleInput: {
+    minHeight: 56,
     textAlignVertical: 'top',
   },
   rescan: {
