@@ -2,7 +2,7 @@
   "expo": {
     "name": "RPG Scanner",
     "slug": "libib-helper",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "orientation": "portrait",
     "scheme": "libibhelper",
     "icon": "./assets/icon.png",
