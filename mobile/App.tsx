@@ -105,9 +105,9 @@ async function downloadCover(url: string): Promise<CoverFile | null> {
   }
 }
 
-function draftFromExternalBook(book: EnrichedBook, fallbackLanguage = ''): ReviewDraft {
+function draftFromExternalBook(book: EnrichedBook): ReviewDraft {
   const title = book.title.replace(/\s+/g, ' ').trim();
-  const language = languageLabel(book.language ?? fallbackLanguage);
+  const language = languageLabel(book.language ?? '');
   const tags = new Set<string>();
   if (/dungeons?\s*&\s*dragons|\bd&d\b/i.test(title)) tags.add('dungeons & dragons');
   if (/world of warcraft/i.test(title)) tags.add('world of warcraft');
@@ -552,7 +552,7 @@ function ScannerScreen({
         const external = normalized.isbn13 ? await resolveExternalBook(normalized.isbn13) : null;
 
         if (external) {
-          setReview(draftFromExternalBook(external, library.language ?? ''));
+          setReview(draftFromExternalBook(external));
           setResult(null);
           void addHistory({
             ean: normalized.isbn13 ?? code,
@@ -937,7 +937,7 @@ function ReviewScreen({
         />
 
         <View style={styles.field}>
-          <Text style={styles.fieldLabel}>Language</Text>
+          <Text style={styles.fieldLabel}>Language (optional)</Text>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -949,11 +949,14 @@ function ReviewScreen({
                 <Pressable
                   key={option.code}
                   onPress={() =>
-                    setDraft((current) => ({
-                      ...current,
-                      language: option.label,
-                      tags: replaceLanguageTag(current.tags, option.label),
-                    }))
+                    setDraft((current) => {
+                      const nextLanguage = current.language === option.label ? '' : option.label;
+                      return {
+                        ...current,
+                        language: nextLanguage,
+                        tags: replaceLanguageTag(current.tags, nextLanguage),
+                      };
+                    })
                   }
                   style={[styles.chip, active && styles.chipActive]}
                 >
@@ -964,6 +967,11 @@ function ReviewScreen({
               );
             })}
           </ScrollView>
+          <Text style={styles.fieldHint}>
+            {draft.language
+              ? 'Taken from the source. Tap the selected language again to clear it.'
+              : 'Not stated by the source. Leave blank if you are unsure.'}
+          </Text>
         </View>
 
         <Field
@@ -1313,6 +1321,11 @@ const styles = StyleSheet.create({
   },
   chipTextActive: {
     color: colors.accentInk,
+  },
+  fieldHint: {
+    color: colors.muted,
+    fontSize: 11,
+    lineHeight: 16,
   },
   input: {
     backgroundColor: colors.panel,

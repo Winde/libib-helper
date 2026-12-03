@@ -70,7 +70,7 @@ Upload the resulting `.aab` to Play Console → Internal testing.
 
 ## Tags
 
-Tags are lowercased, trimmed and deduplicated before they are sent to Libib. A language tag is always added for manual entries (`english`, `spanish`, `french`, …). The language comes from the retailer page, falls back to the collection language, and can be corrected in the review form.
+Tags are lowercased, trimmed and deduplicated before they are sent to Libib. A language tag (`english`, `spanish`, `french`, …) is added only when the source explicitly declares the item language (for example, JSON-LD `inLanguage`). There is no collection-language fallback: if the source is unsure, the item is left untagged and the review form starts with no language selected. You can add or clear a language manually.
 
 ## Release notes
 

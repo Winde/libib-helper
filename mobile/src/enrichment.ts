@@ -214,9 +214,14 @@ function extractPage(html: string, pageUrl: string, fallbackTitle: string, fallb
   const rawOffers = product.offers;
   const offers = ((Array.isArray(rawOffers) ? rawOffers[0] : rawOffers) ?? {}) as Record<string, unknown>;
   const brand = (product.brand as Record<string, unknown> | undefined)?.name;
-  const htmlLang = html.match(/<html[^>]+lang=["']([^"']+)["']/i)?.[1];
-  const locale = meta(html, 'og:locale');
-  const language = languageLabel(htmlLang ?? locale ?? '');
+  const rawLanguage = product.inLanguage;
+  const structuredLanguage =
+    typeof rawLanguage === 'string'
+      ? rawLanguage
+      : Array.isArray(rawLanguage) && typeof rawLanguage[0] === 'string'
+        ? rawLanguage[0]
+        : '';
+  const language = languageLabel(structuredLanguage);
 
   const title =
     meta(html, 'og:title') ??
