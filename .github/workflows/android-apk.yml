@@ -44,11 +44,33 @@ jobs:
           CI: '1'
           EXPO_NO_GIT_STATUS: '1'
 
+      - name: Install Android NDK
+        run: |
+          NDK_VERSION=$(sed -n 's/.*ndkVersion = "\([^"]*\)".*/\1/p' android/build.gradle | head -1)
+          if [ -z "$NDK_VERSION" ]; then NDK_VERSION="27.1.12297006"; fi
+          echo "Installing Android NDK $NDK_VERSION"
+          for attempt in 1 2 3; do
+            if yes | sdkmanager --sdk_root="$ANDROID_HOME" --install "ndk;$NDK_VERSION"; then
+              exit 0
+            fi
+            echo "NDK install attempt $attempt failed; clearing SDK cache and retrying..."
+            rm -rf "$ANDROID_HOME/ndk/$NDK_VERSION" "$ANDROID_HOME/.temp" "$ANDROID_HOME/.downloadIntermediates"
+            sleep 10
+          done
+          exit 1
+
       - name: Build release APK
         working-directory: mobile/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          for attempt in 1 2 3; do
+            if ./gradlew assembleRelease --no-daemon; then
+              exit 0
+            fi
+            echo "Gradle attempt $attempt failed; retrying..."
+            sleep 10
+          done
+          exit 1
 
       - name: Name the APK
         run: cp android/app/build/outputs/apk/release/app-release.apk "${GITHUB_WORKSPACE}/rpg-scanner-${GITHUB_REF_NAME}.apk"
