@@ -10,8 +10,9 @@ function input(
   lengthMm: number,
   widthMm: number,
   depthMm: number,
+  coverAspect?: number,
 ): GameShelfInput {
-  return { id, lengthMm, widthMm, depthMm };
+  return { id, lengthMm, widthMm, depthMm, coverAspect };
 }
 
 describe('dimensionsFromBox', () => {
@@ -45,11 +46,18 @@ describe('planGameShelf', () => {
     expect(plan.smalls[0].height).toBeLessThan(plan.hero.height);
   });
 
-  it('turns a long box into a landscape face', () => {
-    const plan = planGameShelf([input('power', 370, 272, 56)], 318, 200);
+  it('turns a long cover into a landscape face', () => {
+    const plan = planGameShelf([input('power', 370, 272, 56, 1.36)], 318, 200);
 
     expect(plan.hero.id).toBe('power');
     expect(plan.hero.width).toBeGreaterThan(plan.hero.height);
+  });
+
+  it('uses the cover aspect instead of the box aspect', () => {
+    const plan = planGameShelf([input('stormlight', 305, 305, 80, 0.62)], 318, 200);
+
+    expect(plan.hero.width / plan.hero.height).toBeCloseTo(0.62, 5);
+    expect(plan.hero.width).toBeLessThan(plan.hero.height);
   });
 
   it('keeps a card box small instead of scaling it to the whole bay', () => {

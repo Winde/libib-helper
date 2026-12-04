@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { typeLabel, type CollectionItem, type CollectionStats } from '../collection';
@@ -222,6 +222,41 @@ export function ShelfRow({
 }
 
 /** One flat shelf bay: a hero cover, printed spines, a stack and a small box. */
+function useCoverAspects(items: CollectionItem[]): Record<string, number> {
+  const [aspects, setAspects] = useState<Record<string, number>>({});
+  const requested = useRef(new Set<string>());
+
+  useEffect(() => {
+    let active = true;
+    for (const item of items) {
+      if (!item.coverUrl || aspects[item.id] || requested.current.has(item.id)) continue;
+      const url = item.coverUrl;
+      requested.current.add(item.id);
+      try {
+        Image.getSize(
+          url,
+          (width, height) => {
+            if (!active || !width || !height) return;
+            setAspects((current) =>
+              current[item.id] ? current : { ...current, [item.id]: width / height },
+            );
+          },
+          () => {
+            requested.current.delete(item.id);
+          },
+        );
+      } catch {
+        requested.current.delete(item.id);
+      }
+    }
+    return () => {
+      active = false;
+    };
+  }, [aspects, items]);
+
+  return aspects;
+}
+
 function GameShelfBay({
   items,
   usableWidth,
@@ -233,8 +268,13 @@ function GameShelfBay({
 }) {
   const bayHeight = Math.max(190, Math.min(usableWidth * 0.6, 320));
   const innerWidth = Math.max(180, usableWidth - 28);
+  const aspects = useCoverAspects(items);
   const plan = planGameShelf(
-    items.map((item) => ({ id: item.id, ...dimensionsFromBox(item.box) })),
+    items.map((item) => ({
+      id: item.id,
+      ...dimensionsFromBox(item.box),
+      coverAspect: aspects[item.id],
+    })),
     innerWidth,
     bayHeight - 20,
   );
@@ -338,7 +378,7 @@ function FaceBox({
         item={item}
         width={Math.max(1, width - 2)}
         height={Math.max(1, height - 2)}
-        resizeMode="contain"
+        resizeMode="cover"
       />
       <View pointerEvents="none" style={styles.faceRim} />
     </Pressable>
@@ -448,16 +488,16 @@ function StackBox({
         accessibilityLabel={topItem.title}
         style={({ pressed }) => [
           styles.stackTop,
-          { width, height: top.height },
+          { width: top.width, height: top.height, alignSelf: 'center' },
           pressed && styles.boxPressed,
         ]}
       >
         <View pointerEvents="none" style={styles.faceMat} />
         <CoverArt
           item={topItem}
-          width={Math.max(1, width - 2)}
+          width={Math.max(1, top.width - 2)}
           height={Math.max(1, top.height - 2)}
-          resizeMode="contain"
+          resizeMode="cover"
         />
         <View pointerEvents="none" style={styles.faceRim} />
       </Pressable>
@@ -467,7 +507,7 @@ function StackBox({
         accessibilityLabel={edgeItem.title}
         style={({ pressed }) => [
           styles.stackEdge,
-          { width, height: edge.height },
+          { width: edge.width, height: edge.height },
           pressed && styles.boxPressed,
         ]}
       >

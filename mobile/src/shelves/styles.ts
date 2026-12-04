@@ -534,6 +534,7 @@ export const styles = StyleSheet.create({
     bottom: 20,
     flexDirection: 'row',
     alignItems: 'flex-end',
+    justifyContent: 'center',
   },
   gameBayRail: {
     position: 'absolute',

@@ -1,7 +1,7 @@
 import type { BoxSize } from '../boxSizes';
 
 /** A typical 305 mm box fills most of a bay at the reference scale. */
-export const GAME_BAY_REFERENCE_MM = 305;
+export const GAME_BAY_REFERENCE_SIZE = 220;
 export const GAME_BAY_GAP_PX = 10;
 export const MIN_SPINE_PX = 18;
 
@@ -13,6 +13,8 @@ export interface GameShelfDimensions {
 
 export interface GameShelfInput extends GameShelfDimensions {
   id: string;
+  /** Natural cover aspect (width / height), when the image is known. */
+  coverAspect?: number;
 }
 
 export type GameShelfRole = 'hero' | 'spine' | 'small' | 'stackTop' | 'stackEdge';
@@ -50,20 +52,27 @@ export function dimensionsFromBox(box?: BoxSize): GameShelfDimensions {
 }
 
 interface Profile extends GameShelfInput {
+  coverAspect: number;
+  size: number;
   faceWidthMm: number;
   faceHeightMm: number;
   volume: number;
 }
 
 function profileOf(item: GameShelfInput): Profile {
-  // Long boxes are shown landscape; square-ish boxes portrait. This is the
-  // same physical rectangle, just rotated to the way the box sits.
-  const landscape = item.lengthMm / Math.max(1, item.widthMm) >= 1.2;
+  // The registered dimensions decide how big the game is relative to its
+  // neighbours. The cover's natural aspect decides the shape of the visible
+  // face, so a portrait cover never gets a made-up square frame.
+  const volume = item.lengthMm * item.widthMm * item.depthMm;
+  const size = Math.cbrt(volume);
+  const coverAspect = Math.min(1.8, Math.max(0.45, item.coverAspect ?? 0.72));
   return {
     ...item,
-    faceWidthMm: landscape ? item.lengthMm : item.widthMm,
-    faceHeightMm: landscape ? item.widthMm : item.lengthMm,
-    volume: item.lengthMm * item.widthMm * item.depthMm,
+    volume,
+    size,
+    coverAspect,
+    faceWidthMm: size * coverAspect,
+    faceHeightMm: size,
   };
 }
 
@@ -162,14 +171,14 @@ export function planGameShelf(
       stackWidthMm;
     const heightMm = Math.max(
       hero.faceHeightMm,
-      ...spineItems.map((item) => item.lengthMm),
+      ...spineItems.map((item) => item.size),
       ...smallItems.map((item) => item.faceHeightMm),
       stackTop && stackEdge ? stackTop.faceHeightMm + stackEdge.depthMm : 0,
     );
     const columns =
       1 + spineItems.length + smallItems.length + (stackTop && stackEdge ? 1 : 0);
     const gapPx = Math.max(0, columns - 1) * GAME_BAY_GAP_PX;
-    const baseScale = maxHeight / GAME_BAY_REFERENCE_MM;
+    const baseScale = maxHeight / GAME_BAY_REFERENCE_SIZE;
     const scale = Math.max(
       0.01,
       Math.min(
@@ -201,7 +210,7 @@ export function planGameShelf(
     hero.faceHeightMm * scale,
   );
   const spinePlacements = spines.map((item) =>
-    placement(item, 'spine', item.depthMm * scale, item.lengthMm * scale),
+    placement(item, 'spine', item.depthMm * scale, item.size * scale),
   );
   const smallPlacements = smalls.map((item) =>
     placement(item, 'small', item.faceWidthMm * scale, item.faceHeightMm * scale),
@@ -210,10 +219,11 @@ export function planGameShelf(
   let stack: GameShelfStack | undefined;
   if (stackTop && stackEdge) {
     const stackWidth = stackWidthMm * scale;
+    const topWidth = stackTop.faceWidthMm * scale;
     const topHeight = stackTop.faceHeightMm * scale;
     const edgeHeight = stackEdge.depthMm * scale;
     stack = {
-      top: placement(stackTop, 'stackTop', stackWidth, topHeight),
+      top: placement(stackTop, 'stackTop', topWidth, topHeight),
       edge: placement(stackEdge, 'stackEdge', stackWidth, edgeHeight),
       width: stackWidth,
       height: topHeight + edgeHeight,
