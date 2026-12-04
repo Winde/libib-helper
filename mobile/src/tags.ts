@@ -30,17 +30,53 @@ export const LANGUAGES: LanguageOption[] = [
   { code: 'zh', label: 'chinese' },
 ];
 
+const LANGUAGE_ALIASES: Record<string, string> = {
+  eng: 'en',
+  spa: 'es',
+  cat: 'ca',
+  glg: 'gl',
+  eus: 'eu',
+  baq: 'eu',
+  fra: 'fr',
+  fre: 'fr',
+  deu: 'de',
+  ger: 'de',
+  ita: 'it',
+  por: 'pt',
+  nld: 'nl',
+  dut: 'nl',
+  pol: 'pl',
+  ces: 'cs',
+  cze: 'cs',
+  slk: 'sk',
+  slo: 'sk',
+  hun: 'hu',
+  ron: 'ro',
+  rum: 'ro',
+  rus: 'ru',
+  ukr: 'uk',
+  swe: 'sv',
+  dan: 'da',
+  nor: 'no',
+  fin: 'fi',
+  jpn: 'ja',
+  kor: 'ko',
+  zho: 'zh',
+  chi: 'zh',
+};
+
 /**
- * Accepts an ISO code (en, en-US, es_ES), a known English label (English),
- * or an already-normalized tag. Returns the coherent tag label.
+ * Accepts an ISO code (en, en-US, es_ES, spa), a known English label
+ * (English), or an already-normalized tag. Returns the coherent tag label.
  */
 export function languageLabel(input: string | undefined | null): string {
   const value = (input ?? '').trim().toLowerCase();
   if (!value) return '';
 
   const base = value.split(/[-_]/)[0];
-  const match = LANGUAGES.find((language) => language.code === base || language.label === value);
-  return match?.label ?? base;
+  const code = LANGUAGE_ALIASES[base] ?? base;
+  const match = LANGUAGES.find((language) => language.code === code || language.label === value);
+  return match?.label ?? code;
 }
 
 export function normalizeTag(tag: string): string {

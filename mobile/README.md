@@ -76,6 +76,12 @@ Tags are lowercased, trimmed and deduplicated before they are sent to Libib. A l
 
 The `Android APK` workflow builds the release body from commit subjects between the previous tag and the new tag. `feat:`, `fix:` and other commit subjects become the release notes; no separate changelog file is needed.
 
+## Legacy ISBN-10 labels
+
+Older RPGs may use Code 39/93/128/Codabar barcodes carrying a 10-digit ISBN instead of an EAN-13. The scanner reads those, validates the ISBN-10, converts it to ISBN-13, and then uses Libib or third-party enrichment. Example: `84-88966-49-0` → `978-84-88966-49-0`.
+
+Spanish ISBNs (`978-84`) are looked up directly on `todostuslibros.com` before the general web search, which gives the right cover and `inLanguage: spa`. If a label's barcode encodes only the publisher's internal reference, the printed ISBN still has to be typed; OCR of the printed label is the next fallback.
+
 ## Notes
 
 - The third-party lookup is best-effort: it searches the web, prefers RPG/hobby shops, and extracts Open Graph/JSON-LD data. Retailer pages change, and the review form is the safety net.

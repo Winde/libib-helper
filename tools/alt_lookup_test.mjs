@@ -1,4 +1,4 @@
-const ISBN = '9780786970117';
+const ISBN = process.argv[2] || '9780786970117';
 
 const RPG_SHOPS = [
   'just4fun.ca',

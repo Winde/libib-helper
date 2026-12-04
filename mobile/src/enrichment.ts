@@ -24,6 +24,11 @@ interface SearchResult {
 }
 
 const RPG_SHOPS = [
+  'todostuslibros.com',
+  'grupoquorum.com',
+  'vaporvell.cat',
+  'libreriaproteo.com',
+  'todocoleccion.net',
   'just4fun.ca',
   'cosmicgroup.eu',
   'kelz0r.dk',
@@ -205,6 +210,7 @@ interface ExtractedPage {
   image?: string;
   price: string;
   brand: string;
+  publisher: string;
   published: string;
   language: string;
 }
@@ -214,6 +220,7 @@ function extractPage(html: string, pageUrl: string, fallbackTitle: string, fallb
   const rawOffers = product.offers;
   const offers = ((Array.isArray(rawOffers) ? rawOffers[0] : rawOffers) ?? {}) as Record<string, unknown>;
   const brand = (product.brand as Record<string, unknown> | undefined)?.name;
+  const publisher = (product.publisher as Record<string, unknown> | undefined)?.name;
   const rawLanguage = product.inLanguage;
   const structuredLanguage =
     typeof rawLanguage === 'string'
@@ -264,6 +271,7 @@ function extractPage(html: string, pageUrl: string, fallbackTitle: string, fallb
       }
     })
     .filter((src): src is string => Boolean(src))
+    .filter((src) => !/(fachada|logo|banner|sprite|icon|placeholder|pixel_gris)/i.test(src))
     .filter((src) => /\.(jpe?g|jfif|png|webp|gif)(\?|$)/i.test(src));
 
   const image =
@@ -288,6 +296,7 @@ function extractPage(html: string, pageUrl: string, fallbackTitle: string, fallb
     image,
     price,
     brand: typeof brand === 'string' ? brand : '',
+    publisher: typeof publisher === 'string' ? publisher : '',
     published,
     language,
   };
@@ -303,10 +312,14 @@ function publisherFromIsbn(isbn13: string): string {
     '1-55560': 'FASA',
     '0-937279': 'R. Talsorian Games',
     '1-58994': 'Goodman Games',
+    '84-88966': 'La Factoría de Ideas',
   };
   const isbn10 = isbn13.startsWith('978') ? isbn13.slice(3) : isbn13;
-  const prefix = `${isbn10.slice(0, 1)}-${isbn10.slice(1, 5)}`;
-  return map[prefix] ?? '';
+
+  for (const [prefix, publisher] of Object.entries(map)) {
+    if (isbn10.startsWith(prefix.replace(/-/g, ''))) return publisher;
+  }
+  return '';
 }
 
 function isbn10From13(isbn13: string): string | undefined {
@@ -365,7 +378,49 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : null;
 }
 
+async function lookupSpanishIsbn(isbn13: string): Promise<EnrichedBook | null> {
+  if (!isbn13.startsWith('97884')) return null;
+
+  const searchHtml = await fetchText(
+    `https://www.todostuslibros.com/busquedas?keyword=${encodeURIComponent(isbn13)}`,
+  );
+  if (!searchHtml) return null;
+
+  const links = Array.from(
+    searchHtml.matchAll(/href="(https:\/\/www\.todostuslibros\.com\/libros\/[^"]+)"/g),
+    (match) => decodeEntities(match[1]),
+  );
+
+  const compact = isbn13.replace(/\D/g, '');
+  const url = links.find((link) => link.replace(/\D/g, '').includes(compact)) ?? links[0];
+  if (!url) return null;
+
+  const html = await fetchText(url);
+  if (!html) return null;
+
+  const page = extractPage(html, url, '', '');
+  if (!page.title || !page.image) return null;
+
+  return {
+    title: page.title,
+    creators: '',
+    publisher: page.publisher || page.brand || publisherFromIsbn(isbn13),
+    publishDate: page.published ? page.published.slice(0, 10) : '',
+    description: page.description,
+    price: page.price,
+    coverUrl: page.image,
+    sourceUrl: url,
+    sourceName: 'todostuslibros.com',
+    isbn13,
+    isbn10: isbn10From13(isbn13),
+    language: page.language,
+  };
+}
+
 export async function resolveExternalBook(isbn13: string): Promise<EnrichedBook | null> {
+  const direct = await lookupSpanishIsbn(isbn13);
+  if (direct) return enrichFromOpenLibrary(direct);
+
   const results = await searchIsbn(isbn13);
   if (results.length === 0) return null;
 
@@ -381,7 +436,7 @@ export async function resolveExternalBook(isbn13: string): Promise<EnrichedBook 
     const candidate: EnrichedBook = {
       title: page.title || result.title,
       creators: '',
-      publisher: page.brand || publisherFromIsbn(isbn13),
+      publisher: page.publisher || page.brand || publisherFromIsbn(isbn13),
       publishDate: page.published ? page.published.slice(0, 10) : '',
       description: page.description || result.snippet,
       price: page.price,

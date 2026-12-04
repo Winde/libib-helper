@@ -54,7 +54,17 @@ import {
 } from './src/storage';
 import { colors, radius } from './src/theme';
 
-const BARCODE_TYPES: BarcodeType[] = ['ean13', 'ean8', 'upc_a', 'upc_e', 'qr'];
+const BARCODE_TYPES: BarcodeType[] = [
+  'ean13',
+  'ean8',
+  'upc_a',
+  'upc_e',
+  'code39',
+  'code93',
+  'code128',
+  'codabar',
+  'qr',
+];
 
 type ScanResultState = 'working' | 'added' | 'duplicate' | 'not_found' | 'error';
 
@@ -524,7 +534,7 @@ function ScannerScreen({
         setResult({
           ean: 'QR',
           state: 'error',
-          message: 'That QR code does not contain an ISBN or UPC.',
+          message: 'That code does not contain an ISBN or UPC.',
         });
         return;
       }
@@ -1130,7 +1140,7 @@ function ResultCard({ result }: { result: ScanResult | null }) {
     return (
       <View style={styles.resultCard}>
         <Text style={styles.resultReady}>Ready to scan</Text>
-        <Text style={styles.resultMuted}>EAN-13, UPC-A, ISBN-10</Text>
+        <Text style={styles.resultMuted}>EAN-13, UPC, ISBN-10, Code 39/128, QR</Text>
       </View>
     );
   }
