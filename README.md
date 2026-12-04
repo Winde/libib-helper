@@ -1,6 +1,6 @@
 # Libib Helper
 
-An Android/Expo scanner for role-playing games that adds books to a Libib library. When Libib has no record for an ISBN, it enriches the entry from third-party RPG/hobby retailers, pre-fills a review form with the cover art, and writes the item back to Libib.
+An Android/Expo scanner for role-playing games and tabletop games that adds items to a Libib library. Libib item types and lookup sources are chosen per collection: an RPG collection can use the RPG enrichment pipeline, while a board game collection can resolve UPCs through GameUPC, BoardGameGeek and board game shops. When Libib has no record, the app pre-fills a review form with the metadata and cover art it found, and writes the item back to Libib.
 
 ## Layout
 
@@ -12,12 +12,14 @@ An Android/Expo scanner for role-playing games that adds books to a Libib librar
 
 - Libib login and collection selection.
 - EAN-13 / UPC / QR scanning with `expo-camera` (ML Kit on Android).
-- Direct `add-item` for ISBNs Libib knows.
-- Third-party enrichment for ISBNs Libib does not know:
-  - web search by exact ISBN, preferring RPG/hobby retailers
-  - product-page title, description, price and cover extraction
-  - pre-filled, editable review form
-  - Libib manual entry + separate cover upload
+- Direct `add-item` for barcodes Libib knows, using the collection's item type.
+- Per-collection lookup adapters, enabled and ordered independently:
+  - **RPG books** — ISBN lookup with the Spanish source shortcut, Open Library / Google Books and RPG retailers, quality-merged.
+  - **Tabletop games** — UPC/EAN lookup through GameUPC, optional BoardGameGeek enrichment, and board game shops.
+- A collection can enable one or several adapters. The ordered list is stored on the device, keyed by Libib collection id.
+- Pre-filled, editable review form with the fields for the winning item type (ISBN for books; UPC/EAN, players, play time and age group for board games).
+- Libib manual entry + separate cover upload.
+- Optional API keys for BoardGameGeek and GameUPC, stored in the system secure store.
 - Duplicate and not-found handling, scan locking to avoid repeated requests.
 - Session stays on the device; no runtime backend.
 

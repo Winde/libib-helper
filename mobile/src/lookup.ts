@@ -9,7 +9,7 @@ export interface BookLookup {
   source: 'openlibrary' | 'google';
 }
 
-async function fetchJson(url: string, timeoutMs = 9000): Promise<unknown | null> {
+async function fetchJson(url: string, timeoutMs = 6500): Promise<unknown | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -94,6 +94,10 @@ async function lookupGoogleBooks(isbn13: string): Promise<BookLookup | null> {
     description: asString(info.description),
     source: 'google',
   };
+}
+
+export async function lookupOpenLibraryByIsbn(isbn13: string): Promise<BookLookup | null> {
+  return lookupOpenLibrary(isbn13);
 }
 
 export async function lookupByIsbn(isbn13: string | undefined): Promise<BookLookup | null> {

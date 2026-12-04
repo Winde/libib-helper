@@ -1,16 +1,47 @@
-# RPG Scanner (Libib Helper)
+# Libib Scanner (Libib Helper)
 
-Expo/React Native Android client that scans RPG book barcodes and writes them into a Libib collection. When Libib has no record for an ISBN, the app enriches it from third-party RPG/hobby retailers instead of dead-ending.
+Expo/React Native Android client that scans barcodes and writes items into a Libib collection. Collections choose their own lookup adapters and item type: RPG books use the ISBN/RPG enrichment pipeline, while tabletop games use UPC lookup through GameUPC, optional BoardGameGeek data and board game shops.
 
 ## Flow
 
 1. Scan an EAN-13/UPC/QR code.
-2. Try Libib's `/app/add-item/` endpoint.
-3. If Libib has no record, search the exact ISBN on the web, prefer RPG/hobby retailers, and read the product page.
-4. Pre-fill a review form with title, creators, publisher, date, ISBN, description, price, tags, group and **cover art**.
+2. Try Libib's `/app/add-item/` endpoint with the collection's item type (`book` or `boardgame`).
+3. If Libib has no record, run the collection's enabled adapters in order. Stop as soon as the merged result is complete; otherwise fill missing fields from later adapters of the same item type. Later sources never overwrite a stronger field, except to replace a placeholder cover or boilerplate description.
+4. Pre-fill a review form with the fields for that item type, including cover art:
+   - books: title, creators, publisher, date, ISBN, pages, description, price, tags, group;
+   - board games: title, creators/designers, publisher, date, UPC/EAN, players, play time, age group, description, price, tags, group.
 5. On confirm, select the active collection, create the item through Libib's manual-entry endpoint, and upload the cover through `/app/upload-cover-image/`.
 
 The review step exists to correct bad enrichment (the web is not a catalog). It is not a blank manual form: everything found is filled in before you see it.
+
+## Lookup adapters
+
+Adapters are enabled and ordered **per collection**. Open **Adapters** on a collection or tap **Lookup** in the scanner top bar.
+
+- `rpg` — `src/adapters/rpg.ts`, wraps the existing enrichment pipeline in `src/enrichment.ts`. It accepts ISBN-10/ISBN-13, uses the Spanish ISBN shortcut, Open Library / Google Books and RPG retailers, and merges candidates by source quality.
+- `tabletop` — `src/adapters/tabletop.ts`. It accepts UPC-A and non-ISBN EAN-13, resolves the UPC through GameUPC, optionally enriches from BoardGameGeek with a token, and falls back to board game retailers.
+
+The ordered list is stored in AsyncStorage under `libib.adapters.v1`, keyed by Libib collection id. A collection with no stored list gets a suggestion based on its title (`board game` / `tabletop` → tabletop, otherwise RPG). API keys live in SecureStore under `libib.api-keys.v1`.
+
+The adapter contract is in `src/adapters/types.ts`; the registry and the precedence point are in `src/adapters/index.ts` (`resolveWithAdapters`). Adapters return a collection-neutral `AdapterItem` plus `defaults` (tags, group, notes), so the precedence/merge layer never has to know about Libib forms.
+
+### Quality merge and cost
+
+Providers differ in completeness, not just precedence, so `resolveWithAdapters` treats the first usable result as the **anchor** and later adapters as **gap fillers**:
+
+- The first enabled adapter that returns a title owns `itemType` and `defaults`. Adapters of a different item type are skipped, so an RPG book never inherits board-game fields or tags.
+- The loop stops early when the merged item has a title, a real cover, a non-boilerplate description, and core identity fields (creators/publisher for books; players/play time/age for games).
+- Missing fields are filled from later adapters. Existing values are kept, except that a placeholder cover (`fachada`, `logo`, `pixel_gris`, …) or a short/boilerplate description can be replaced by a better one.
+- Language is only taken when a provider states it; there is still no collection-language fallback.
+- The review form lists every contributing source, and the Libib notes record the anchor plus any additional sources.
+
+Cost is controlled inside the RPG pipeline (`src/enrichment.ts`): one direct provider plus Open Library run in parallel; the web search runs only when that result lacks a retailer-quality cover or core fields, with bounded page fetches and timeouts. Results are cached for ~30 days when complete and ~24 hours when incomplete, so repeat scans spend no requests.
+
+### Board game keys
+
+- **GameUPC** works with its public test key; a personal key can be pasted in the same dialog.
+- **BoardGameGeek** requires a registered application token (`https://boardgamegeek.com/applications`). With a token the adapter fills designers, publishers, player count, play time and minimum age. Without it, GameUPC still supplies title, year, cover and BGG link, and shops can supply description/price.
+
 
 ## Run on a phone (no build)
 
@@ -67,6 +98,9 @@ Upload the resulting `.aab` to Play Console → Internal testing.
 - `9780786970100` — standard cover, already in the test collection → **duplicate**.
 - `9780786970117` — the alt-cover edition used during development. It is already in **RPG Test** from the API probe, so delete it in Libib first if you want to exercise the enrichment flow again.
 - Any RPG ISBN Libib does not know → third-party lookup → pre-filled review → add with cover.
+- `019962194719` (Gloomhaven), `029877030712` (Catan), `111111111117` (Splendor) — GameUPC test UPCs with verified BGG matches.
+- `222222222224` (Tiny Towns) — GameUPC suggests a match with lower confidence; the review form should show the caveat in Notes.
+- `333333333331` — GameUPC misses; without a retailer hit the app should fall back to manual entry rather than accept an unrelated search result.
 
 ## Tags
 
@@ -90,10 +124,12 @@ Spanish ISBNs (`978-84`) are looked up directly on `todostuslibros.com` before t
 
 ## Files
 
-- `src/libib.ts` — login, libraries, add-item, manual entry, cover upload
-- `src/enrichment.ts` — ISBN → web search → RPG retailer product page → metadata/cover
+- `src/libib.ts` — login, libraries, add-item, manual entry (book/boardgame), cover upload
+- `src/enrichment.ts` — RPG ISBN → quality-merged multi-source enrichment
+- `src/adapters/` — per-collection lookup adapters, registry, neutral item type
+- `src/AdapterSettings.tsx` — per-collection adapter order and API keys
 - `src/isbn.ts` — ISBN/UPC normalization and checksums
-- `src/lookup.ts` — Open Library / Google Books helper (kept for future work)
-- `src/storage.ts` — SecureStore + AsyncStorage
+- `src/lookup.ts` — Open Library / Google Books helper
+- `src/storage.ts` — SecureStore + AsyncStorage, including adapter config and keys
 - `App.tsx` — login, collection picker, scanner, review form
 - `tools/libib_probe.py`, `tools/libib_add.py`, `tools/libib_cover.py` — Python probes used to reverse-engineer the API

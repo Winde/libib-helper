@@ -1,3 +1,5 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { lookupOpenLibraryByIsbn, type BookLookup } from './lookup';
 import { languageLabel } from './tags';
 
 export interface EnrichedBook {
@@ -13,6 +15,7 @@ export interface EnrichedBook {
   isbn13: string;
   isbn10?: string;
   language?: string;
+  sources?: { name: string; url: string }[];
 }
 
 interface SearchResult {
@@ -136,25 +139,8 @@ async function fetchText(url: string, timeoutMs = 12000): Promise<string | null>
   }
 }
 
-async function fetchJson(url: string, timeoutMs = 9000): Promise<unknown | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: { Accept: 'application/json' },
-    });
-    if (!response.ok) return null;
-    return (await response.json()) as unknown;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 async function searchIsbn(isbn13: string): Promise<SearchResult[]> {
-  const html = await fetchText(`https://html.duckduckgo.com/html/?q=%22${encodeURIComponent(isbn13)}%22`);
+  const html = await fetchText(`https://html.duckduckgo.com/html/?q=%22${encodeURIComponent(isbn13)}%22`, 8000);
   if (!html) return [];
 
   const titles: string[] = [];
@@ -211,6 +197,7 @@ interface ExtractedPage {
   price: string;
   brand: string;
   publisher: string;
+  creators: string;
   published: string;
   language: string;
 }
@@ -221,6 +208,20 @@ function extractPage(html: string, pageUrl: string, fallbackTitle: string, fallb
   const offers = ((Array.isArray(rawOffers) ? rawOffers[0] : rawOffers) ?? {}) as Record<string, unknown>;
   const brand = (product.brand as Record<string, unknown> | undefined)?.name;
   const publisher = (product.publisher as Record<string, unknown> | undefined)?.name;
+  const rawAuthor = product.author;
+  const authorNames: string[] = [];
+  const collectAuthor = (value: unknown) => {
+    if (typeof value === 'string') {
+      authorNames.push(value);
+    } else if (Array.isArray(value)) {
+      value.forEach(collectAuthor);
+    } else if (value && typeof value === 'object') {
+      const name = (value as Record<string, unknown>).name;
+      if (typeof name === 'string') authorNames.push(name);
+    }
+  };
+  collectAuthor(rawAuthor);
+
   const rawLanguage = product.inLanguage;
   const structuredLanguage =
     typeof rawLanguage === 'string'
@@ -297,6 +298,7 @@ function extractPage(html: string, pageUrl: string, fallbackTitle: string, fallb
     price,
     brand: typeof brand === 'string' ? brand : '',
     publisher: typeof publisher === 'string' ? publisher : '',
+    creators: authorNames.join(', '),
     published,
     language,
   };
@@ -331,51 +333,115 @@ function isbn10From13(isbn13: string): string | undefined {
   return `${core}${check === 10 ? 'X' : check}`;
 }
 
-async function enrichFromOpenLibrary(book: EnrichedBook): Promise<EnrichedBook> {
-  if (book.creators && book.publishDate) return book;
+function sourceRank(name: string): number {
+  if (name === 'todostuslibros.com') return 4;
+  if (RPG_SHOPS.some((shop) => name.endsWith(shop))) return 3;
+  if (name === 'openlibrary.org' || name === 'books.google.com') return 1;
+  return 2;
+}
 
-  const query = book.title
-    .replace(/\(.*?\)/g, ' ')
-    .replace(/\b(alternate|alt|limited|cover|hc|hardcover|edition)\b/gi, ' ')
+function qualityDescription(value: string): boolean {
+  const text = value.trim();
+  if (text.length < 40) return false;
+  if (
+    /(librer[ií]a|desde 1969|env[ií]o|a[ñn]adir al carrito|buy now|add to cart|portada no disponible|out of stock|in stock)/i.test(
+      text,
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function cleanTitle(value: string): string {
+  return value
+    .replace(/\s*[,|-]\s*ISBN[:\s]+.*$/i, '')
+    .replace(/\s*[-–—]\s*97[89][\d-]{10,}.*$/i, '')
+    .replace(/\s*\((?:ISBN[^)]*)\)\s*$/i, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
 
-  const payload = asRecord(
-    await fetchJson(
-      `https://openlibrary.org/search.json?q=${encodeURIComponent(query)}&limit=3&fields=title,author_name,first_publish_year,publisher`,
-    ),
-  );
-  if (!payload) return book;
+function bookScore(book: EnrichedBook): number {
+  let score = sourceRank(book.sourceName) * 10;
+  if (book.coverUrl) score += 30;
+  if (book.creators) score += 15;
+  if (book.publisher) score += 5;
+  if (book.publishDate) score += 5;
+  if (book.language) score += 5;
+  if (qualityDescription(book.description)) score += 10;
+  return score;
+}
 
-  const docs = Array.isArray(payload.docs) ? payload.docs : [];
-  const doc = docs
-    .map((entry) => asRecord(entry))
-    .find((entry): entry is Record<string, unknown> => {
-      if (!entry) return false;
-      return typeof entry.title === 'string';
-    });
-
-  if (!doc) return book;
-
-  const authors = Array.isArray(doc.author_name)
-    ? doc.author_name.filter((author): author is string => typeof author === 'string')
-    : [];
-  const publishers = Array.isArray(doc.publisher)
-    ? doc.publisher.filter((publisher): publisher is string => typeof publisher === 'string')
-    : [];
-
+function fromLookup(book: BookLookup, isbn13: string): EnrichedBook {
   return {
-    ...book,
-    creators: book.creators || authors.join(', '),
-    publisher: book.publisher || publishers[0] || publisherFromIsbn(book.isbn13),
-    publishDate:
-      book.publishDate ||
-      (typeof doc.first_publish_year === 'number' ? `${doc.first_publish_year}-01-01` : ''),
+    title: book.title,
+    creators: book.authors.join(', '),
+    publisher: book.publisher ?? '',
+    publishDate: book.publishDate ?? '',
+    description: book.description ?? '',
+    price: '',
+    coverUrl: book.coverUrl,
+    sourceUrl:
+      book.source === 'openlibrary'
+        ? `https://openlibrary.org/isbn/${isbn13}`
+        : `https://books.google.com/books?vid=ISBN${isbn13}`,
+    sourceName: book.source === 'openlibrary' ? 'openlibrary.org' : 'books.google.com',
+    isbn13,
+    isbn10: isbn10From13(isbn13),
+    language: '',
   };
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : null;
+function mergeCandidates(candidates: EnrichedBook[], isbn13: string): EnrichedBook {
+  const ranked = [...candidates].sort((a, b) => bookScore(b) - bookScore(a));
+  const primary = ranked.find((candidate) => candidate.title && candidate.coverUrl) ?? ranked[0];
+  const cover =
+    ranked.find(
+      (candidate) => candidate.coverUrl && sourceRank(candidate.sourceName) >= 2,
+    )?.coverUrl ?? ranked.find((candidate) => candidate.coverUrl)?.coverUrl;
+  const creators = ranked.find((candidate) => candidate.creators)?.creators ?? '';
+  const description =
+    ranked
+      .map((candidate) => candidate.description)
+      .filter(qualityDescription)
+      .sort((a, b) => b.length - a.length)[0] ?? '';
+  const publisher =
+    ranked.find((candidate) => candidate.publisher)?.publisher ??
+    publisherFromIsbn(isbn13);
+  const publishDate = ranked.find((candidate) => candidate.publishDate)?.publishDate ?? '';
+  const price = ranked.find((candidate) => candidate.price)?.price ?? '';
+  const language = ranked.find((candidate) => candidate.language)?.language ?? '';
+  const sources = ranked
+    .map((candidate) => ({ name: candidate.sourceName, url: candidate.sourceUrl }))
+    .filter(
+      (source, index, array) =>
+        array.findIndex((entry) => entry.name === source.name) === index,
+    );
+
+  return {
+    title: cleanTitle(primary.title) || primary.title,
+    creators,
+    publisher,
+    publishDate,
+    description,
+    price,
+    coverUrl: cover,
+    sourceUrl: primary.sourceUrl,
+    sourceName: primary.sourceName,
+    isbn13,
+    isbn10: isbn10From13(isbn13),
+    language,
+    sources,
+  };
+}
+
+function isGoodEnough(book: EnrichedBook | null): boolean {
+  if (!book) return false;
+  if (!book.title || !book.coverUrl) return false;
+  if (sourceRank(book.sourceName) < 2) return false;
+  if (!book.creators && !book.publisher) return false;
+  return true;
 }
 
 async function lookupSpanishIsbn(isbn13: string): Promise<EnrichedBook | null> {
@@ -383,6 +449,7 @@ async function lookupSpanishIsbn(isbn13: string): Promise<EnrichedBook | null> {
 
   const searchHtml = await fetchText(
     `https://www.todostuslibros.com/busquedas?keyword=${encodeURIComponent(isbn13)}`,
+    8000,
   );
   if (!searchHtml) return null;
 
@@ -395,7 +462,7 @@ async function lookupSpanishIsbn(isbn13: string): Promise<EnrichedBook | null> {
   const url = links.find((link) => link.replace(/\D/g, '').includes(compact)) ?? links[0];
   if (!url) return null;
 
-  const html = await fetchText(url);
+  const html = await fetchText(url, 8000);
   if (!html) return null;
 
   const page = extractPage(html, url, '', '');
@@ -403,7 +470,7 @@ async function lookupSpanishIsbn(isbn13: string): Promise<EnrichedBook | null> {
 
   return {
     title: page.title,
-    creators: '',
+    creators: page.creators,
     publisher: page.publisher || page.brand || publisherFromIsbn(isbn13),
     publishDate: page.published ? page.published.slice(0, 10) : '',
     description: page.description,
@@ -414,28 +481,59 @@ async function lookupSpanishIsbn(isbn13: string): Promise<EnrichedBook | null> {
     isbn13,
     isbn10: isbn10From13(isbn13),
     language: page.language,
+    sources: [{ name: 'todostuslibros.com', url }],
   };
 }
 
-export async function resolveExternalBook(isbn13: string): Promise<EnrichedBook | null> {
-  const direct = await lookupSpanishIsbn(isbn13);
-  if (direct) return enrichFromOpenLibrary(direct);
+const CACHE_PREFIX = 'libib.enrichment.v3.';
+const GOOD_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const INCOMPLETE_TTL_MS = 24 * 60 * 60 * 1000;
 
+async function readCache(isbn13: string): Promise<EnrichedBook | null> {
+  try {
+    const raw = await AsyncStorage.getItem(`${CACHE_PREFIX}${isbn13}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { at?: number; book?: EnrichedBook };
+    if (!parsed.at || !parsed.book) return null;
+    const ttl = isGoodEnough(parsed.book) ? GOOD_TTL_MS : INCOMPLETE_TTL_MS;
+    if (Date.now() - parsed.at > ttl) return null;
+    return parsed.book;
+  } catch {
+    return null;
+  }
+}
+
+async function writeCache(isbn13: string, book: EnrichedBook): Promise<void> {
+  try {
+    await AsyncStorage.setItem(
+      `${CACHE_PREFIX}${isbn13}`,
+      JSON.stringify({ at: Date.now(), book }),
+    );
+  } catch {
+    // Cache is best-effort.
+  }
+}
+
+async function searchWebCandidates(isbn13: string): Promise<EnrichedBook[]> {
   const results = await searchIsbn(isbn13);
-  if (results.length === 0) return null;
+  if (results.length === 0) return [];
 
-  let best: EnrichedBook | null = null;
+  const pages = await Promise.all(
+    results.slice(0, 4).map(async (result) => {
+      const html = await fetchText(result.url, 8000);
+      if (!html) return null;
 
-  for (const result of results.slice(0, 6)) {
-    const html = await fetchText(result.url);
-    if (!html) continue;
+      const page = extractPage(html, result.url, result.title, result.snippet);
+      if (!page.title && !page.image) return null;
+      return { result, page };
+    }),
+  );
 
-    const page = extractPage(html, result.url, result.title, result.snippet);
-    if (!page.title && !page.image) continue;
-
-    const candidate: EnrichedBook = {
+  return pages
+    .filter((entry): entry is { result: SearchResult; page: ExtractedPage } => entry !== null)
+    .map(({ result, page }) => ({
       title: page.title || result.title,
-      creators: '',
+      creators: page.creators,
       publisher: page.publisher || page.brand || publisherFromIsbn(isbn13),
       publishDate: page.published ? page.published.slice(0, 10) : '',
       description: page.description || result.snippet,
@@ -446,11 +544,35 @@ export async function resolveExternalBook(isbn13: string): Promise<EnrichedBook 
       isbn13,
       isbn10: isbn10From13(isbn13),
       language: page.language,
-    };
+    }));
+}
 
-    if (!best || (!best.coverUrl && candidate.coverUrl)) best = candidate;
-    if (candidate.coverUrl && candidate.title) break;
+export async function resolveExternalBook(isbn13: string): Promise<EnrichedBook | null> {
+  const cached = await readCache(isbn13);
+  if (cached) return cached;
+
+  const [direct, lookup] = await Promise.allSettled([
+    lookupSpanishIsbn(isbn13),
+    lookupOpenLibraryByIsbn(isbn13),
+  ]);
+
+  const candidates: EnrichedBook[] = [];
+  if (direct.status === 'fulfilled' && direct.value) candidates.push(direct.value);
+  if (lookup.status === 'fulfilled' && lookup.value) {
+    candidates.push(fromLookup(lookup.value, isbn13));
   }
 
-  return best ? enrichFromOpenLibrary(best) : null;
+  let merged = candidates.length > 0 ? mergeCandidates(candidates, isbn13) : null;
+
+  // Web search is the expensive layer. Only spend it when the direct/ISBN
+  // providers did not give a retailer-quality cover plus core fields.
+  if (!isGoodEnough(merged)) {
+    const webCandidates = await searchWebCandidates(isbn13);
+    candidates.push(...webCandidates);
+    if (candidates.length > 0) merged = mergeCandidates(candidates, isbn13);
+  }
+
+  if (!merged) return null;
+  await writeCache(isbn13, merged);
+  return merged;
 }

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -34,11 +34,20 @@ import {
   login,
   uploadCover,
   type CoverFile,
+  type LibibItemType,
   type LibibLibrary,
   type LibibSession,
 } from './src/libib';
 import { extractIdentifier, normalizeBarcode } from './src/isbn';
-import { resolveExternalBook, type EnrichedBook } from './src/enrichment';
+import {
+  adapterSummary,
+  defaultAdapterIds,
+  orderedAdapters,
+  resolveWithAdapters,
+  type LookupOutcome,
+} from './src/adapters';
+import type { AdapterSettings } from './src/adapters/types';
+import { AdapterSettingsModal } from './src/AdapterSettings';
 import { LANGUAGES, languageLabel, replaceLanguageTag, tagsToText } from './src/tags';
 import { checkForUpdate, checkForUpdateDetailed, downloadAndInstallUpdate, type AppUpdate } from './src/updater';
 import { File, Paths } from 'expo-file-system';
@@ -47,10 +56,15 @@ import {
   addHistory,
   clearLibrary,
   clearSession,
+  loadAdapterConfig,
+  loadApiKeys,
   loadLibrary,
   loadSession,
+  saveAdapterConfig,
+  saveApiKeys,
   saveLibrary,
   saveSession,
+  type AdapterConfig,
 } from './src/storage';
 import { colors, radius } from './src/theme';
 
@@ -77,12 +91,17 @@ interface ScanResult {
 }
 
 interface ReviewDraft {
+  itemType: LibibItemType;
+  barcode: string;
   title: string;
   creators: string;
   publisher: string;
   publishDate: string;
   isbn13: string;
   isbn10: string;
+  players: string;
+  playTime: string;
+  ageGroup: string;
   description: string;
   price: string;
   tags: string;
@@ -93,6 +112,7 @@ interface ReviewDraft {
   coverUrl?: string;
   sourceName?: string;
   sourceUrl?: string;
+  sources?: string;
 }
 
 async function downloadCover(url: string): Promise<CoverFile | null> {
@@ -117,33 +137,35 @@ async function downloadCover(url: string): Promise<CoverFile | null> {
   }
 }
 
-function draftFromExternalBook(book: EnrichedBook): ReviewDraft {
-  const title = book.title.replace(/\s+/g, ' ').trim();
-  const language = languageLabel(book.language ?? '');
-  const tags = new Set<string>();
-  if (/dungeons?\s*&\s*dragons|\bd&d\b/i.test(title)) tags.add('dungeons & dragons');
-  if (/world of warcraft/i.test(title)) tags.add('world of warcraft');
-  if (/alternate|alt cover/i.test(title)) tags.add('alternate cover');
-  tags.add('rpg');
+function draftFromLookup(outcome: LookupOutcome): ReviewDraft {
+  const { item, adapter, defaults } = outcome;
+  const language = languageLabel(item.language ?? '');
+  const tags = new Set(defaults.tags);
   if (language) tags.add(language);
 
   return {
-    title,
-    creators: book.creators,
-    publisher: book.publisher,
-    publishDate: book.publishDate,
-    isbn13: book.isbn13,
-    isbn10: book.isbn10 ?? '',
-    description: book.description,
-    price: book.price,
+    itemType: adapter.itemType,
+    barcode: item.barcode,
+    title: item.title.replace(/\s+/g, ' ').trim(),
+    creators: item.creators,
+    publisher: item.publisher,
+    publishDate: item.publishDate,
+    isbn13: item.isbn13 ?? '',
+    isbn10: item.isbn10 ?? '',
+    players: item.players ?? '',
+    playTime: item.playTime ?? '',
+    ageGroup: item.ageGroup ?? '',
+    description: item.description,
+    price: item.price,
     tags: tagsToText(Array.from(tags)),
     language,
-    group: /dungeons?\s*&\s*dragons|\bd&d\b/i.test(title) ? 'Dungeons & Dragons' : '',
-    notes: book.sourceName ? `Source: ${book.sourceName}` : '',
+    group: defaults.group ?? '',
+    notes: defaults.notes ?? (item.sourceName ? `Source: ${item.sourceName}` : ''),
     lengthOf: '',
-    coverUrl: book.coverUrl,
-    sourceName: book.sourceName,
-    sourceUrl: book.sourceUrl,
+    coverUrl: item.coverUrl,
+    sourceName: item.sourceName,
+    sourceUrl: item.sourceUrl,
+    sources: outcome.contributors?.join(', '),
   };
 }
 
@@ -163,12 +185,24 @@ function Root() {
   const [libraries, setLibraries] = useState<LibibLibrary[] | null>(null);
   const [loadingLibraries, setLoadingLibraries] = useState(false);
   const [libraryError, setLibraryError] = useState<string | null>(null);
+  const [adapterConfig, setAdapterConfig] = useState<AdapterConfig>({
+    version: 1,
+    byLibrary: {},
+  });
+  const [apiKeys, setApiKeys] = useState<AdapterSettings>({});
 
   useEffect(() => {
     (async () => {
-      const [storedSession, storedLibrary] = await Promise.all([loadSession(), loadLibrary()]);
+      const [storedSession, storedLibrary, storedAdapters, storedKeys] = await Promise.all([
+        loadSession(),
+        loadLibrary(),
+        loadAdapterConfig(),
+        loadApiKeys(),
+      ]);
       setSession(storedSession);
       setLibrary(storedLibrary);
+      setAdapterConfig(storedAdapters);
+      setApiKeys(storedKeys);
       setBooting(false);
     })();
   }, []);
@@ -243,6 +277,28 @@ function Root() {
     }
   };
 
+  const handleSaveAdapters = async (libraryId: number, ids: string[]) => {
+    const next: AdapterConfig = {
+      version: 1,
+      byLibrary: { ...adapterConfig.byLibrary, [String(libraryId)]: ids },
+    };
+    setAdapterConfig(next);
+    await saveAdapterConfig(next);
+  };
+
+  const handleSaveApiKeys = async (keys: AdapterSettings) => {
+    setApiKeys(keys);
+    await saveApiKeys(keys);
+  };
+
+  const scanAdapterIds = useMemo(
+    () =>
+      library
+        ? adapterConfig.byLibrary[String(library.id)] ?? defaultAdapterIds(library.title)
+        : [],
+    [adapterConfig, library],
+  );
+
   if (booting) return <Loading label="Opening your library…" />;
   if (!session) return <LoginScreen onSignedIn={handleSignedIn} />;
 
@@ -252,6 +308,10 @@ function Root() {
         libraries={libraries}
         loading={loadingLibraries}
         error={libraryError}
+        adapterConfig={adapterConfig}
+        apiKeys={apiKeys}
+        onSaveAdapters={handleSaveAdapters}
+        onSaveApiKeys={handleSaveApiKeys}
         onSelect={handleSelectLibrary}
         onRefresh={() => (session ? void refreshLibraries(session) : undefined)}
         onCreate={handleCreateLibrary}
@@ -264,6 +324,10 @@ function Root() {
     <ScannerScreen
       session={session}
       library={library}
+      adapterIds={scanAdapterIds}
+      apiKeys={apiKeys}
+      onSaveAdapters={(ids) => handleSaveAdapters(library.id, ids)}
+      onSaveApiKeys={handleSaveApiKeys}
       onChangeLibrary={handleChangeLibrary}
       onLogout={handleLogout}
     />
@@ -373,6 +437,10 @@ function LibraryScreen({
   libraries,
   loading,
   error,
+  adapterConfig,
+  apiKeys,
+  onSaveAdapters,
+  onSaveApiKeys,
   onSelect,
   onRefresh,
   onCreate,
@@ -381,6 +449,10 @@ function LibraryScreen({
   libraries: LibibLibrary[] | null;
   loading: boolean;
   error: string | null;
+  adapterConfig: AdapterConfig;
+  apiKeys: AdapterSettings;
+  onSaveAdapters: (libraryId: number, ids: string[]) => void | Promise<void>;
+  onSaveApiKeys: (keys: AdapterSettings) => void | Promise<void>;
   onSelect: (library: LibibLibrary) => void | Promise<void>;
   onRefresh: () => void;
   onCreate: (title: string) => void | Promise<void>;
@@ -389,6 +461,7 @@ function LibraryScreen({
   const insets = useSafeAreaInsets();
   const [newTitle, setNewTitle] = useState('My Library');
   const [creating, setCreating] = useState(false);
+  const [settingsLibrary, setSettingsLibrary] = useState<LibibLibrary | null>(null);
 
   const create = async () => {
     if (!newTitle.trim()) return;
@@ -418,22 +491,35 @@ function LibraryScreen({
 
         {error ? <Text style={styles.error}>{error}</Text> : null}
 
-        {libraries?.map((item) => (
-          <Pressable
-            key={item.id}
-            onPress={() => void onSelect(item)}
-            style={({ pressed }) => [styles.libraryRow, pressed && styles.pressed]}
-          >
-            <View style={{ flex: 1 }}>
-              <Text style={styles.libraryTitle}>{item.title}</Text>
-              <Text style={styles.libraryMeta}>
-                {item.unique_count} {item.unique_count === 1 ? 'item' : 'items'}
-                {item.language ? ` · ${item.language}` : ''}
-              </Text>
+        {libraries?.map((item) => {
+          const ids =
+            adapterConfig.byLibrary[String(item.id)] ?? defaultAdapterIds(item.title);
+          return (
+            <View key={item.id} style={styles.libraryRow}>
+              <Pressable
+                onPress={() => void onSelect(item)}
+                style={({ pressed }) => [{ flex: 1 }, pressed && styles.pressed]}
+              >
+                <Text style={styles.libraryTitle}>{item.title}</Text>
+                <Text style={styles.libraryMeta}>
+                  {item.unique_count} {item.unique_count === 1 ? 'item' : 'items'}
+                  {item.language ? ` · ${item.language}` : ''}
+                </Text>
+                <Text style={styles.libraryAdapters}>Lookup: {adapterSummary(ids)}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setSettingsLibrary(item)}
+                style={({ pressed }) => [
+                  styles.librarySettingsButton,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={styles.librarySettingsText}>Adapters</Text>
+              </Pressable>
+              <Text style={styles.chevron}>›</Text>
             </View>
-            <Text style={styles.chevron}>›</Text>
-          </Pressable>
-        ))}
+          );
+        })}
 
         {libraries && libraries.length === 0 && !loading ? (
           <View style={styles.emptyPanel}>
@@ -451,6 +537,23 @@ function LibraryScreen({
           <PrimaryButton label="Log out" variant="ghost" onPress={onLogout} style={{ flex: 1 }} />
         </View>
       </ScrollView>
+
+      {settingsLibrary ? (
+        <AdapterSettingsModal
+          library={settingsLibrary}
+          selectedIds={
+            adapterConfig.byLibrary[String(settingsLibrary.id)] ??
+            defaultAdapterIds(settingsLibrary.title)
+          }
+          apiKeys={apiKeys}
+          onClose={() => setSettingsLibrary(null)}
+          onSave={(ids, keys) => {
+            void onSaveAdapters(settingsLibrary.id, ids);
+            void onSaveApiKeys(keys);
+            setSettingsLibrary(null);
+          }}
+        />
+      ) : null}
     </View>
   );
 }
@@ -458,11 +561,19 @@ function LibraryScreen({
 function ScannerScreen({
   session,
   library,
+  adapterIds,
+  apiKeys,
+  onSaveAdapters,
+  onSaveApiKeys,
   onChangeLibrary,
   onLogout,
 }: {
   session: LibibSession;
   library: LibibLibrary;
+  adapterIds: string[];
+  apiKeys: AdapterSettings;
+  onSaveAdapters: (ids: string[]) => void | Promise<void>;
+  onSaveApiKeys: (keys: AdapterSettings) => void | Promise<void>;
   onChangeLibrary: () => void;
   onLogout: () => void;
 }) {
@@ -473,6 +584,7 @@ function ScannerScreen({
   const [result, setResult] = useState<ScanResult | null>(null);
   const [review, setReview] = useState<ReviewDraft | null>(null);
   const [locked, setLocked] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [update, setUpdate] = useState<AppUpdate | null>(null);
   const [updating, setUpdating] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
@@ -550,11 +662,19 @@ function ScannerScreen({
       busyRef.current = true;
       setBusy(true);
 
+      const adapters = orderedAdapters(adapterIds);
+      const accepting = adapters.find((adapter) => adapter.accepts(normalized));
+      const itemType = accepting?.itemType ?? 'book';
+
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-      setResult({ ean: normalized.isbn13 ?? code, state: 'working', message: 'Adding to Libib…' });
+      setResult({
+        ean: normalized.isbn13 ?? code,
+        state: 'working',
+        message: `Adding to Libib as ${itemType === 'boardgame' ? 'a board game' : 'a book'}…`,
+      });
 
       try {
-        const data = await addItemByBarcode(session, code, library.id);
+        const data = await addItemByBarcode(session, code, library.id, itemType);
 
         if (data.outcome === 'success') {
           void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -581,18 +701,22 @@ function ScannerScreen({
         setResult({
           ean: normalized.isbn13 ?? code,
           state: 'working',
-          message: 'Not in Libib. Checking RPG sources…',
+          message: adapters.length
+            ? `Not in Libib. Checking ${adapters.map((adapter) => adapter.shortLabel).join(', ')}…`
+            : 'Not in Libib. No lookup adapters are enabled for this collection.',
         });
 
-        const external = normalized.isbn13 ? await resolveExternalBook(normalized.isbn13) : null;
+        const outcome = adapters.length
+          ? await resolveWithAdapters(adapterIds, normalized, apiKeys)
+          : null;
 
-        if (external) {
-          setReview(draftFromExternalBook(external));
+        if (outcome) {
+          setReview(draftFromLookup(outcome));
           setResult(null);
           void addHistory({
             ean: normalized.isbn13 ?? code,
             state: 'not_found',
-            title: external.title,
+            title: outcome.item.title,
             message: warning,
             at: Date.now(),
           });
@@ -600,11 +724,12 @@ function ScannerScreen({
         }
 
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-        setResult({
-          ean: normalized.isbn13 ?? code,
-          state: 'not_found',
-          message: 'Not in Libib, and no third-party record was found for this ISBN.',
-        });
+        const message = !adapters.length
+          ? 'Not in Libib, and no lookup adapters are enabled for this collection.'
+          : !accepting
+            ? 'Not in Libib, and no enabled adapter handles this barcode type.'
+            : 'Not in Libib, and none of the enabled adapters found a record for this barcode.';
+        setResult({ ean: normalized.isbn13 ?? code, state: 'not_found', message });
         void addHistory({
           ean: normalized.isbn13 ?? code,
           state: 'not_found',
@@ -625,7 +750,7 @@ function ScannerScreen({
         setBusy(false);
       }
     },
-    [library.id, onLogout, session],
+    [adapterIds, apiKeys, library.id, onLogout, session],
   );
 
   if (review) {
@@ -639,7 +764,7 @@ function ScannerScreen({
         onAdded={(draft, coverUploaded) => {
           setReview(null);
           setResult({
-            ean: draft.isbn13,
+            ean: draft.barcode || draft.isbn13,
             state: 'added',
             message: coverUploaded
               ? 'Added to Libib with cover art.'
@@ -648,7 +773,7 @@ function ScannerScreen({
             coverUrl: draft.coverUrl,
           });
           void addHistory({
-            ean: draft.isbn13,
+            ean: draft.barcode || draft.isbn13,
             state: 'added',
             title: draft.title,
             message: coverUploaded ? 'Added with cover' : 'Added without cover',
@@ -684,10 +809,15 @@ function ScannerScreen({
     <View style={styles.screen}>
       <View style={[styles.topBar, { paddingTop: insets.top + 10 }]}>
         <View style={{ flex: 1 }}>
-          <Text style={styles.brandSmall}>RPG Scanner</Text>
+          <Text style={styles.brandSmall}>Libib Scanner</Text>
           <Text style={styles.libraryName} numberOfLines={1}>
             {library.title}
           </Text>
+          <Pressable onPress={() => setSettingsOpen(true)}>
+            <Text style={styles.lookupLink} numberOfLines={1}>
+              Lookup: {adapterSummary(adapterIds)}
+            </Text>
+          </Pressable>
         </View>
         <Pressable
           onPress={() => void checkUpdates()}
@@ -829,6 +959,20 @@ function ScannerScreen({
           </View>
         </View>
       </Modal>
+
+      {settingsOpen ? (
+        <AdapterSettingsModal
+          library={library}
+          selectedIds={adapterIds}
+          apiKeys={apiKeys}
+          onClose={() => setSettingsOpen(false)}
+          onSave={(ids, keys) => {
+            void onSaveAdapters(ids);
+            void onSaveApiKeys(keys);
+            setSettingsOpen(false);
+          }}
+        />
+      ) : null}
     </View>
   );
 }
@@ -867,6 +1011,7 @@ function ReviewScreen({
     setDraft((current) => ({ ...current, [key]: value }));
 
   const coverUri = localCover?.uri ?? draft.coverUrl;
+  const isGame = draft.itemType === 'boardgame';
 
   const takePhoto = async () => {
     try {
@@ -906,12 +1051,17 @@ function ReviewScreen({
 
       if (!id) {
         const created = await createManualEntry(session, library.id, {
+          itemType: draft.itemType,
+          barcode: draft.barcode || draft.isbn13,
           title: draft.title,
           creators: draft.creators,
           publisher: draft.publisher,
           publishDate: draft.publishDate,
           isbn13: draft.isbn13,
           isbn10: draft.isbn10,
+          players: draft.players,
+          playTime: draft.playTime,
+          ageGroup: draft.ageGroup,
           description: draft.description,
           price: draft.price,
           tags: draft.tags,
@@ -1000,11 +1150,14 @@ function ReviewScreen({
           />
         </View>
 
-        {draft.sourceName ? (
-          <Text style={styles.reviewSource}>
-            Metadata and cover from {draft.sourceName}. Check before adding.
-          </Text>
-        ) : null}
+        <Text style={styles.reviewSource}>
+          {isGame ? 'Board game entry. ' : ''}
+          {draft.sources
+            ? `Metadata from ${draft.sources}. Check before adding.`
+            : draft.sourceName
+              ? `Metadata and cover from ${draft.sourceName}. Check before adding.`
+              : 'Fill in the fields below before adding.'}
+        </Text>
 
         <Field
           label="Title"
@@ -1072,23 +1225,56 @@ function ReviewScreen({
           onChangeText={(value) => update('publishDate', value)}
           placeholder="2026-11-17"
         />
-        <Field
-          label="ISBN-13"
-          value={draft.isbn13}
-          onChangeText={(value) => update('isbn13', value)}
-          keyboardType="number-pad"
-        />
-        <Field
-          label="ISBN-10"
-          value={draft.isbn10}
-          onChangeText={(value) => update('isbn10', value)}
-        />
-        <Field
-          label="Pages / length"
-          value={draft.lengthOf}
-          onChangeText={(value) => update('lengthOf', value)}
-          keyboardType="number-pad"
-        />
+
+        {isGame ? (
+          <>
+            <Field
+              label="UPC / EAN"
+              value={draft.barcode}
+              onChangeText={(value) => update('barcode', value)}
+              keyboardType="number-pad"
+            />
+            <Field
+              label="Players"
+              value={draft.players}
+              onChangeText={(value) => update('players', value)}
+              placeholder="1-4"
+            />
+            <Field
+              label="Play time"
+              value={draft.playTime}
+              onChangeText={(value) => update('playTime', value)}
+              placeholder="60-120 min"
+            />
+            <Field
+              label="Age group"
+              value={draft.ageGroup}
+              onChangeText={(value) => update('ageGroup', value)}
+              placeholder="10+"
+            />
+          </>
+        ) : (
+          <>
+            <Field
+              label="ISBN-13"
+              value={draft.isbn13}
+              onChangeText={(value) => update('isbn13', value)}
+              keyboardType="number-pad"
+            />
+            <Field
+              label="ISBN-10"
+              value={draft.isbn10}
+              onChangeText={(value) => update('isbn10', value)}
+            />
+            <Field
+              label="Pages / length"
+              value={draft.lengthOf}
+              onChangeText={(value) => update('lengthOf', value)}
+              keyboardType="number-pad"
+            />
+          </>
+        )}
+
         <Field
           label="Price"
           value={draft.price}
@@ -1489,6 +1675,25 @@ const styles = StyleSheet.create({
     fontSize: 13,
     marginTop: 4,
   },
+  libraryAdapters: {
+    color: colors.accent,
+    fontSize: 11,
+    fontWeight: '600',
+    marginTop: 5,
+  },
+  librarySettingsButton: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.pill,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    marginLeft: 8,
+  },
+  librarySettingsText: {
+    color: colors.muted,
+    fontSize: 11,
+    fontWeight: '700',
+  },
   chevron: {
     color: colors.accent,
     fontSize: 24,
@@ -1518,6 +1723,12 @@ const styles = StyleSheet.create({
   libraryName: {
     color: colors.accent,
     fontSize: 12,
+    marginTop: 2,
+    fontWeight: '600',
+  },
+  lookupLink: {
+    color: colors.muted,
+    fontSize: 10,
     marginTop: 2,
     fontWeight: '600',
   },

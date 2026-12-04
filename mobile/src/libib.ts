@@ -16,6 +16,19 @@ export interface LibibLibrary {
   language?: string;
 }
 
+/** Libib item types understood by the mobile and manual-entry endpoints. */
+export type LibibItemType = 'book' | 'boardgame';
+
+/**
+ * Libib's wire values for item types. The endpoints are undocumented, so this
+ * is the single place to change if a board game is rejected under a different
+ * value.
+ */
+const LIBIB_ITEM_TYPE: Record<LibibItemType, string> = {
+  book: 'book',
+  boardgame: 'boardgame',
+};
+
 export interface LibibWarning {
   name?: string;
   warning?: string;
@@ -263,13 +276,13 @@ export async function addItemByBarcode(
   session: LibibSession,
   ean: string,
   libraryId: number,
-  itemType = 'book',
+  itemType: LibibItemType = 'book',
 ): Promise<LibibResponse> {
   return postMultipart(session, '/app/add-item/', {
     auth: authBlob(session),
     ean,
     library_id: String(libraryId),
-    item_type: itemType,
+    item_type: LIBIB_ITEM_TYPE[itemType],
     app_version: APP_VERSION,
   });
 }
@@ -387,11 +400,13 @@ async function setActiveLibrary(session: LibibSession, libraryId: number): Promi
 }
 
 export interface ManualEntryDraft {
+  itemType: LibibItemType;
+  barcode: string;
   title: string;
   creators: string;
   publisher: string;
   publishDate: string;
-  isbn13: string;
+  isbn13?: string;
   isbn10?: string;
   description?: string;
   price?: string;
@@ -400,6 +415,9 @@ export interface ManualEntryDraft {
   group?: string;
   notes?: string;
   lengthOf?: string;
+  players?: string;
+  playTime?: string;
+  ageGroup?: string;
 }
 
 export async function createManualEntry(
@@ -411,9 +429,18 @@ export async function createManualEntry(
   const maisc = await fetchManualEntryToken(session);
   const [year = '', month = '', day = ''] = draft.publishDate.split('-');
   const tags = normalizeTags([...(draft.tags ?? '').split(','), draft.language ?? '']);
+  const isGame = draft.itemType === 'boardgame';
+
+  // Board games usually carry a UPC-A (12 digits) or EAN-13; books carry an
+  // ISBN. Libib stores the non-ISBN values in the same two identifier fields.
+  const isbn13 =
+    draft.isbn13 || (draft.barcode.length === 13 ? draft.barcode : '');
+  const upcOrIsbn10 =
+    draft.isbn10 ||
+    (draft.barcode.length === 12 || draft.barcode.length === 10 ? draft.barcode : '');
 
   const fields: Record<string, string> = {
-    'manual-entry-type': 'book',
+    'manual-entry-type': LIBIB_ITEM_TYPE[draft.itemType],
     'manual-entry-library-select': String(libraryId),
     maisc,
     title: draft.title.trim(),
@@ -423,9 +450,11 @@ export async function createManualEntry(
     publish_year: year,
     publish_month: month,
     publish_day: day,
-    ean_isbn13: draft.isbn13,
-    upc_isbn10: draft.isbn10 ?? '',
-    length_of: draft.lengthOf ?? '',
+    ean_isbn13: isbn13,
+    upc_isbn10: upcOrIsbn10,
+    length_of: isGame ? draft.playTime ?? '' : draft.lengthOf ?? '',
+    number_of_players: draft.players ?? '',
+    age_group: draft.ageGroup ?? '',
     price: draft.price ?? '',
     tags: tags.join(', '),
     group: draft.group ?? '',
