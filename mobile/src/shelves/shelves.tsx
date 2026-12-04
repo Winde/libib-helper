@@ -10,6 +10,12 @@ import {
   room,
   type ShelfKind,
 } from './look';
+import {
+  dimensionsFromBox,
+  GAME_BAY_GAP_PX,
+  planGameShelf,
+  type GameShelfPlacement,
+} from './gameShelf';
 import { styles } from './styles';
 
 export function RoomBackground({ kind }: { kind: ShelfKind }) {
@@ -178,7 +184,7 @@ export function ShelfRow({
   onOpen: (item: CollectionItem) => void;
 }) {
   if (kind === 'games') {
-    return <GameCrateRow items={items} usableWidth={usableWidth} onOpen={onOpen} />;
+    return <GameShelfBay items={items} usableWidth={usableWidth} onOpen={onOpen} />;
   }
 
   const spacerCount = Math.max(0, columns - items.length);
@@ -215,8 +221,8 @@ export function ShelfRow({
   );
 }
 
-/** Board game boxes face out in a wooden crate; width/length/depth come from the cached edition profile. */
-function GameCrateRow({
+/** One flat shelf bay: a hero cover, printed spines, a stack and a small box. */
+function GameShelfBay({
   items,
   usableWidth,
   onOpen,
@@ -225,157 +231,269 @@ function GameCrateRow({
   usableWidth: number;
   onOpen: (item: CollectionItem) => void;
 }) {
-  const count = items.length;
-  const innerWidth = Math.max(180, usableWidth - 56);
-  const maxHeight = Math.min(innerWidth / (0.72 * count + 0.28), 190);
-  const profiles = items.map((item) => {
-    const lengthMm = item.box?.lengthMm ?? 305;
-    const widthMm = item.box?.widthMm ?? 305;
-    const depthMm = item.box?.depthMm ?? 70;
-    // Long rectangular boxes are usually displayed landscape; square boxes
-    // stay upright. This also makes a Power Grid-style box read wide and low
-    // instead of pretending every box has the same portrait face.
-    const landscape = lengthMm / widthMm >= 1.15;
-    return {
-      item,
-      depthMm,
-      verticalMm: landscape ? widthMm : lengthMm,
-      horizontalMm: landscape ? lengthMm : widthMm,
-    };
-  });
-  const referenceLength = Math.max(305, ...profiles.map((profile) => profile.verticalMm));
-  const boxes = profiles.map((profile) => {
-    const height = Math.max(72, maxHeight * Math.min(1, profile.verticalMm / referenceLength));
-    const faceWidth = Math.max(52, height * (profile.horizontalMm / profile.verticalMm));
-    // Keep thickness readable without letting a Gloomhaven-sized box eat the row.
-    const side = Math.max(10, Math.min(34, 10 + (profile.depthMm / 190) * 24));
-    return { item: profile.item, height, faceWidth, side };
-  });
-
-  const overlap = Math.min(maxHeight * 0.34, 46);
-  const rawTotal =
-    boxes.reduce((sum, box) => sum + box.faceWidth + box.side, 0) -
-    overlap * Math.max(0, count - 1);
-  const fit =
-    count > 1
-      ? Math.min(1.35, innerWidth / rawTotal)
-      : Math.min(1, innerWidth / rawTotal);
-  const tallest = Math.max(...boxes.map((box) => box.height)) * fit;
-  const totalWidth = rawTotal * fit;
-  // Full-width crates line up with each other; a one-item crate can shrink.
-  const frameWidth =
-    count > 1 ? usableWidth : Math.min(usableWidth, totalWidth + 56);
-  const startX = Math.max(0, (frameWidth - 48 - totalWidth) / 2);
-
-  const placed = boxes.reduce(
-    (acc, box, index) => {
-      const width = (box.faceWidth + box.side) * fit;
-      const previous = acc[index - 1];
-      const left = previous
-        ? previous.left + previous.width - overlap * fit
-        : startX;
-      return [
-        ...acc,
-        {
-          ...box,
-          left,
-          width,
-          height: box.height * fit,
-          faceWidth: box.faceWidth * fit,
-          side: box.side * fit,
-          tilt: -1.6 - (hash(box.item.id) % 4) * 0.42,
-        },
-      ];
-    },
-    [] as {
-      item: CollectionItem;
-      height: number;
-      faceWidth: number;
-      side: number;
-      left: number;
-      width: number;
-      tilt: number;
-    }[],
+  const bayHeight = Math.max(190, Math.min(usableWidth * 0.6, 320));
+  const innerWidth = Math.max(180, usableWidth - 28);
+  const plan = planGameShelf(
+    items.map((item) => ({ id: item.id, ...dimensionsFromBox(item.box) })),
+    innerWidth,
+    bayHeight - 20,
   );
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const itemFor = (placement: GameShelfPlacement) => byId.get(placement.id) as CollectionItem;
+  const hero = itemFor(plan.hero);
+  const stackTop = plan.stack ? itemFor(plan.stack.top) : null;
+  const stackEdge = plan.stack ? itemFor(plan.stack.edge) : null;
 
   return (
-    <View style={styles.crateBlock}>
-      <View style={[styles.crateFrame, { height: tallest + 24, width: frameWidth }]}>
+    <View style={styles.gameBayBlock}>
+      <View style={[styles.gameBay, { height: bayHeight }]}>
         <LinearGradient
-          colors={['#3B2617', '#1A0F08']}
+          colors={['#241810', '#0D0906']}
           style={StyleSheet.absoluteFill}
           pointerEvents="none"
         />
-        <View pointerEvents="none" style={styles.cratePlankLines}>
-          {[25, 50, 75].map((left) => (
-            <View key={left} style={[styles.cratePlankLine, { left: `${left}%` }]} />
+        <View pointerEvents="none" style={styles.gameBayPlanks}>
+          {[20, 40, 60, 80].map((left) => (
+            <View key={left} style={[styles.gameBayPlank, { left: `${left}%` }]} />
           ))}
         </View>
-        <LinearGradient
-          colors={['#3A2415', '#7A5132', '#2A1A10']}
-          style={[styles.crateSide, styles.crateSideLeft]}
-          pointerEvents="none"
-        />
-        <LinearGradient
-          colors={['#3A2415', '#7A5132', '#2A1A10']}
-          style={[styles.crateSide, styles.crateSideRight]}
-          pointerEvents="none"
-        />
-
-        <View style={[styles.crateBoxRow, { height: tallest }]}>
-          {placed.map((box, index) => (
-            <Pressable
-              key={box.item.id}
-              onPress={() => onOpen(box.item)}
-              accessibilityRole="button"
-              accessibilityLabel={box.item.title}
-              style={({ pressed }) => [
-                styles.crateBox,
-                {
-                  position: 'absolute',
-                  left: box.left,
-                  bottom: 0,
-                  width: box.width,
-                  height: box.height,
-                  zIndex: 2 + index,
-                  transform: [{ rotate: `${box.tilt}deg` }],
-                },
-                pressed && styles.crateBoxPressed,
-              ]}
-            >
-              <LinearGradient
-                colors={['#A87C52', '#6B452B', '#2E1B0F']}
-                style={[styles.crateBoxSide, { width: box.side }]}
-              >
-                <View pointerEvents="none" style={styles.crateBoxSideHighlight} />
-                <View pointerEvents="none" style={styles.crateBoxSideSeam} />
-              </LinearGradient>
-              <View style={[styles.crateBoxFace, { width: box.faceWidth }]}>
-                <CoverArt
-                  item={box.item}
-                  width={Math.max(1, box.faceWidth - 2)}
-                  height={Math.max(1, box.height - 2)}
-                />
-                <View pointerEvents="none" style={styles.crateBoxRim} />
-              </View>
-              <View pointerEvents="none" style={styles.crateBoxLid} />
-              <View pointerEvents="none" style={styles.crateBoxLidShadow} />
-            </Pressable>
-          ))}
+        <View style={[styles.gameBayRow, { height: bayHeight - 20, gap: GAME_BAY_GAP_PX }]}>
+          <FaceBox
+            item={hero}
+            width={plan.hero.width}
+            height={plan.hero.height}
+            onOpen={onOpen}
+          />
+          {plan.spines.map((placement) => {
+            const item = itemFor(placement);
+            return (
+              <SpineBox
+                key={item.id}
+                item={item}
+                width={placement.width}
+                height={placement.height}
+                onOpen={onOpen}
+              />
+            );
+          })}
+          {plan.stack && stackTop && stackEdge ? (
+            <StackBox
+              topItem={stackTop}
+              edgeItem={stackEdge}
+              top={plan.stack.top}
+              edge={plan.stack.edge}
+              width={plan.stack.width}
+              onOpen={onOpen}
+            />
+          ) : null}
+          {plan.smalls.map((placement) => {
+            const item = itemFor(placement);
+            return (
+              <FaceBox
+                key={item.id}
+                item={item}
+                width={placement.width}
+                height={placement.height}
+                onOpen={onOpen}
+              />
+            );
+          })}
         </View>
-
         <LinearGradient
           colors={['#8A5F3E', '#5B3A24', '#301D11']}
-          style={styles.crateFront}
+          style={styles.gameBayRail}
+          pointerEvents="none"
         >
-          <View pointerEvents="none" style={styles.crateFrontRail} />
-          <Text style={styles.crateFrontLabel}>GAME CRATE</Text>
+          <View style={styles.gameBayRailHighlight} />
         </LinearGradient>
       </View>
+    </View>
+  );
+}
+
+function FaceBox({
+  item,
+  width,
+  height,
+  onOpen,
+}: {
+  item: CollectionItem;
+  width: number;
+  height: number;
+  onOpen: (item: CollectionItem) => void;
+}) {
+  return (
+    <Pressable
+      onPress={() => onOpen(item)}
+      accessibilityRole="button"
+      accessibilityLabel={item.title}
+      style={({ pressed }) => [
+        styles.faceBox,
+        { width, height },
+        pressed && styles.boxPressed,
+      ]}
+    >
+      <View pointerEvents="none" style={styles.faceMat} />
+      <CoverArt
+        item={item}
+        width={Math.max(1, width - 2)}
+        height={Math.max(1, height - 2)}
+        resizeMode="contain"
+      />
+      <View pointerEvents="none" style={styles.faceRim} />
+    </Pressable>
+  );
+}
+
+function SpineBox({
+  item,
+  width,
+  height,
+  onOpen,
+}: {
+  item: CollectionItem;
+  width: number;
+  height: number;
+  onOpen: (item: CollectionItem) => void;
+}) {
+  const palette = coverPalette(item.title);
+  const titleSize = Math.max(6, Math.min(9, width * 0.2));
+  const imageWidth = Math.max(width, height * 0.7);
+  const textWidth = Math.max(1, height - 16);
+
+  return (
+    <Pressable
+      onPress={() => onOpen(item)}
+      accessibilityRole="button"
+      accessibilityLabel={item.title}
+      style={({ pressed }) => [
+        styles.spineBox,
+        { width, height },
+        pressed && styles.boxPressed,
+      ]}
+    >
+      <LinearGradient
+        colors={[palette.top, palette.bottom]}
+        style={StyleSheet.absoluteFill}
+        pointerEvents="none"
+      />
+      {item.coverUrl ? (
+        <Image
+          source={{ uri: item.coverUrl }}
+          resizeMode="cover"
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: -(imageWidth - width) / 2,
+            width: imageWidth,
+            height,
+          }}
+        />
+      ) : null}
+      <LinearGradient
+        colors={['rgba(0,0,0,0.04)', 'rgba(0,0,0,0.55)', 'rgba(0,0,0,0.04)']}
+        locations={[0, 0.5, 1]}
+        style={StyleSheet.absoluteFill}
+        pointerEvents="none"
+      />
       <View
         pointerEvents="none"
-        style={[styles.crateShadow, { width: Math.max(0, frameWidth - 16) }]}
-      />
+        style={[
+          styles.spineTitleLayer,
+          {
+            width: textWidth,
+            height: width,
+            left: (width - textWidth) / 2,
+            top: (height - width) / 2,
+            transform: [{ rotate: '-90deg' }],
+          },
+        ]}
+      >
+        <Text
+          style={[styles.spineTitle, { fontSize: titleSize }]}
+          numberOfLines={1}
+          ellipsizeMode="tail"
+        >
+          {item.title}
+        </Text>
+      </View>
+      <View pointerEvents="none" style={styles.spineTopLine} />
+      <View pointerEvents="none" style={styles.spineBottomLine} />
+    </Pressable>
+  );
+}
+
+function StackBox({
+  topItem,
+  edgeItem,
+  top,
+  edge,
+  width,
+  onOpen,
+}: {
+  topItem: CollectionItem;
+  edgeItem: CollectionItem;
+  top: GameShelfPlacement;
+  edge: GameShelfPlacement;
+  width: number;
+  onOpen: (item: CollectionItem) => void;
+}) {
+  const palette = coverPalette(edgeItem.title);
+
+  return (
+    <View style={[styles.stackBox, { width }]}>
+      <Pressable
+        onPress={() => onOpen(topItem)}
+        accessibilityRole="button"
+        accessibilityLabel={topItem.title}
+        style={({ pressed }) => [
+          styles.stackTop,
+          { width, height: top.height },
+          pressed && styles.boxPressed,
+        ]}
+      >
+        <View pointerEvents="none" style={styles.faceMat} />
+        <CoverArt
+          item={topItem}
+          width={Math.max(1, width - 2)}
+          height={Math.max(1, top.height - 2)}
+          resizeMode="contain"
+        />
+        <View pointerEvents="none" style={styles.faceRim} />
+      </Pressable>
+      <Pressable
+        onPress={() => onOpen(edgeItem)}
+        accessibilityRole="button"
+        accessibilityLabel={edgeItem.title}
+        style={({ pressed }) => [
+          styles.stackEdge,
+          { width, height: edge.height },
+          pressed && styles.boxPressed,
+        ]}
+      >
+        <LinearGradient
+          colors={[palette.top, palette.bottom]}
+          style={StyleSheet.absoluteFill}
+          pointerEvents="none"
+        />
+        {edgeItem.coverUrl ? (
+          <Image
+            source={{ uri: edgeItem.coverUrl }}
+            resizeMode="cover"
+            style={StyleSheet.absoluteFill}
+          />
+        ) : null}
+        <LinearGradient
+          colors={['rgba(0,0,0,0.55)', 'rgba(0,0,0,0.12)']}
+          style={StyleSheet.absoluteFill}
+          pointerEvents="none"
+        />
+        <View pointerEvents="none" style={styles.stackEdgeLabel}>
+          <Text style={styles.stackEdgeText} numberOfLines={1} ellipsizeMode="tail">
+            {edgeItem.title}
+          </Text>
+        </View>
+      </Pressable>
     </View>
   );
 }
@@ -502,10 +620,12 @@ export function CoverArt({
   item,
   width,
   height,
+  resizeMode = 'cover',
 }: {
   item: CollectionItem;
   width: number;
   height: number;
+  resizeMode?: 'cover' | 'contain';
 }) {
   const [failedUrl, setFailedUrl] = useState<string | undefined>(undefined);
   const failed = failedUrl !== undefined && failedUrl === item.coverUrl;
@@ -515,7 +635,7 @@ export function CoverArt({
       <Image
         source={{ uri: item.coverUrl }}
         style={{ width, height }}
-        resizeMode="cover"
+        resizeMode={resizeMode}
         onError={() => setFailedUrl(item.coverUrl)}
       />
     );
