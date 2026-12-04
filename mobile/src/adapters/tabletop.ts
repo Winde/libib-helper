@@ -1,4 +1,4 @@
-import type { NormalizedBarcode } from '../isbn';
+import { onlyDigits, type NormalizedBarcode } from '../isbn';
 import { languageLabel } from '../tags';
 import type { AdapterItem, AdapterSettings, LookupAdapter } from './types';
 import {
@@ -6,6 +6,7 @@ import {
   extractPage,
   fetchJson,
   fetchText,
+  jsonLdItems,
   searchWeb,
   stripTags,
 } from './web';
@@ -242,60 +243,129 @@ function languageFromPage(
   return languageFromValue(`${result.title} ${page.title}`);
 }
 
-function normalizedTitle(value: string): string {
-  return value
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
+function propertyValue(
+  product: Record<string, unknown>,
+  namePattern: RegExp,
+): string | undefined {
+  const properties = Array.isArray(product.additionalProperty)
+    ? product.additionalProperty
+    : [];
+
+  for (const entry of properties) {
+    const record = asRecord(entry);
+    if (!record) continue;
+    const name = typeof record.name === 'string' ? record.name : '';
+    const value = typeof record.value === 'string' ? record.value.trim() : '';
+    if (value && namePattern.test(name)) return value;
+  }
+
+  return undefined;
 }
 
 /**
- * Publisher shops often state the edition language explicitly. Devir's shop
- * exposes a WordPress search API and per-product JSON-LD with both inLanguage
- * and the GTIN, which lets us confirm the language belongs to this barcode.
- * This is intentionally narrow: an unknown publisher returns undefined rather
- * than guessing from the collection or the EAN prefix.
+ * Devir's store exposes SKUs and product JSON-LD. Matching the SKU to the
+ * scanned barcode makes this a deterministic publisher source (Carcassonne,
+ * Quest, ...) for publisher, description, cover, players, play time, age and
+ * edition language.
  */
-async function lookupPublisherLanguage(
-  item: AdapterItem,
+async function lookupDevirProduct(
+  title: string,
   code: NormalizedBarcode,
-): Promise<string | undefined> {
-  if (!/devir/i.test(item.publisher)) return undefined;
+): Promise<Partial<AdapterItem> | null> {
+  if (!title) return null;
 
   const payload = await fetchJson(
-    `https://deviramericas.com/wp-json/wp/v2/search?search=${encodeURIComponent(
-      item.title,
-    )}&per_page=5`,
+    `https://deviramericas.com/wp-json/wc/store/products?search=${encodeURIComponent(
+      title,
+    )}&per_page=100`,
     9000,
   );
-  const entries = Array.isArray(payload) ? payload : [];
-  const candidates = entries
-    .map((entry) => asRecord(entry))
-    .filter((entry): entry is Record<string, unknown> => Boolean(entry))
-    .map((entry) => ({
-      title: typeof entry.title === 'string' ? entry.title : '',
-      url: typeof entry.url === 'string' ? entry.url : '',
-    }))
-    .filter(
-      (entry) =>
-        entry.title && entry.url && titlesOverlap(item.title, entry.title),
-    );
+  const products = Array.isArray(payload) ? payload : [];
+  const barcode = code.digits.padStart(13, '0');
 
-  const exact = candidates.find(
-    (entry) => normalizedTitle(entry.title) === normalizedTitle(item.title),
-  );
-  const chosen = exact ?? candidates[0];
-  if (!chosen) return undefined;
+  const match = products
+    .map((product) => asRecord(product))
+    .find((product) => {
+      if (!product) return false;
+      const sku = typeof product.sku === 'string' ? onlyDigits(product.sku) : '';
+      return sku.padStart(13, '0') === barcode;
+    });
 
-  const html = await fetchText(chosen.url, 10000);
-  if (!html || !html.includes(code.digits)) return undefined;
+  if (!match) return null;
 
-  const match = html.match(/"inLanguage"\s*:\s*"([^"]+)"/i);
-  if (!match) return undefined;
+  const permalink = typeof match.permalink === 'string' ? match.permalink : '';
+  const name = typeof match.name === 'string' ? stripTags(match.name) : title;
+  let description =
+    typeof match.description === 'string'
+      ? stripTags(match.description)
+      : typeof match.short_description === 'string'
+        ? stripTags(match.short_description)
+        : '';
+  let publisher = 'Devir';
+  let coverUrl: string | undefined;
+  let language: string | undefined;
+  let players: string | undefined;
+  let playTime: string | undefined;
+  let ageGroup: string | undefined;
 
-  return languageLabel(match[1]) || undefined;
+  if (permalink) {
+    const html = await fetchText(permalink, 10000);
+    if (html) {
+      const items = jsonLdItems(html);
+      const product = items.find((item) => {
+        const rawType = item['@type'];
+        const type = (Array.isArray(rawType) ? rawType.join(' ') : String(rawType)).toLowerCase();
+        return type.includes('product');
+      });
+
+      if (product) {
+        const rawImage = product.image;
+        if (typeof rawImage === 'string') coverUrl = rawImage;
+        else if (Array.isArray(rawImage)) {
+          coverUrl = rawImage.find((value): value is string => typeof value === 'string');
+        }
+
+        const rawBrand = product.brand;
+        const brandName =
+          typeof rawBrand === 'string'
+            ? rawBrand
+            : rawBrand && typeof rawBrand === 'object'
+              ? (rawBrand as Record<string, unknown>).name
+              : undefined;
+        if (typeof brandName === 'string' && brandName) publisher = brandName;
+
+        if (!description && typeof product.description === 'string') {
+          description = stripTags(product.description);
+        }
+
+        players = propertyValue(product, /jugadores|players/i);
+        const age = propertyValue(product, /edad|age/i);
+        if (age) ageGroup = /^\d+$/.test(age) ? `${age}+` : age;
+        const duration = propertyValue(product, /duraci[oó]n|minutos|play.?time/i);
+        if (duration) {
+          playTime = /^\d+$/.test(duration) ? `${duration} min` : duration;
+        }
+      }
+
+      const rawLanguage = items
+        .map((item) => item.inLanguage)
+        .find((value): value is string => typeof value === 'string');
+      if (rawLanguage) language = languageLabel(rawLanguage) || undefined;
+    }
+  }
+
+  return {
+    title: name,
+    publisher,
+    description,
+    coverUrl,
+    language,
+    players,
+    playTime,
+    ageGroup,
+    sourceUrl: permalink,
+    sourceName: 'deviramericas.com',
+  };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -531,6 +601,8 @@ function mergeItem(base: AdapterItem, extra: Partial<AdapterItem>): AdapterItem 
     playTime: extra.playTime || base.playTime,
     ageGroup: extra.ageGroup || base.ageGroup,
     language: base.language || extra.language,
+    sourceUrl: extra.sourceUrl || base.sourceUrl,
+    sourceName: extra.sourceName || base.sourceName,
   };
 }
 
@@ -670,9 +742,9 @@ async function resolveGame(
     if (bgg) item = mergeItem(item, bgg);
   }
 
-  if (!item.language) {
-    const publisherLanguage = await lookupPublisherLanguage(item, code);
-    if (publisherLanguage) item.language = publisherLanguage;
+  if (!item.description || !item.publisher || !item.language) {
+    const devir = await lookupDevirProduct(item.title, code);
+    if (devir) item = mergeItem(item, devir);
   }
 
   if (!item.description || !item.publisher || !item.language) {
@@ -698,7 +770,7 @@ export const tabletopAdapter: LookupAdapter = {
   label: 'Tabletop games',
   shortLabel: 'Tabletop',
   description:
-    'Looks up a UPC on GameUPC and Go-UPC, enriches it with BoardGameGeek when an API token is set, and falls back to board game shops.',
+    'Looks up a UPC on GameUPC and Go-UPC, checks Devir\'s publisher store by SKU, enriches with BoardGameGeek when an API token is set, and falls back to board game shops.',
   itemType: 'boardgame',
   accepts: (code) => code.kind === 'upc' || code.kind === 'ean13',
   resolve: (code, settings) => resolveGame(code, settings),

@@ -89,7 +89,7 @@ function meta(html: string, property: string): string | undefined {
   return undefined;
 }
 
-function jsonLdItems(html: string): Record<string, unknown>[] {
+export function jsonLdItems(html: string): Record<string, unknown>[] {
   const items: Record<string, unknown>[] = [];
   const pattern = /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
   let match: RegExpExecArray | null;
