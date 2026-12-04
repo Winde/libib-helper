@@ -23,9 +23,11 @@ jest.mock('../src/libib', () => {
 });
 
 import type { ComponentProps } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import * as Haptics from 'expo-haptics';
 import { CollectionScreen } from '../src/CollectionScreen';
+import { clearBoxSizeCache, rememberBoxSize } from '../src/boxSizes';
 import { getAllItems, LibibError, type LibibLibrary, type LibibSession } from '../src/libib';
 
 const mockGetAllItems = jest.mocked(getAllItems);
@@ -88,8 +90,10 @@ async function renderScreen(
   return { onClose, onLogout };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   jest.clearAllMocks();
+  await AsyncStorage.clear();
+  clearBoxSizeCache();
   mockGetAllItems.mockReset();
   mockGetAllItems.mockResolvedValue(rawItems);
 });
@@ -137,8 +141,8 @@ describe('CollectionScreen loading and shelves', () => {
     expect(await screen.findByText('YOUR LIBRARY')).toBeTruthy();
     expect(screen.getAllByText('RPG Test').length).toBeGreaterThan(0);
     expect(screen.getByText('Volumes')).toBeTruthy();
-    expect(screen.getByText('Publishers')).toBeTruthy();
-    expect(screen.getByText('Languages')).toBeTruthy();
+    expect(screen.getAllByText('Publisher').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Language').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Tags').length).toBeGreaterThan(0);
     expect(screen.getByText('A–C')).toBeTruthy();
     expect(screen.getAllByText('2').length).toBeGreaterThan(0);
@@ -219,6 +223,80 @@ describe('CollectionScreen loading and shelves', () => {
     await fireEvent.press(screen.getByText('Scanner'));
 
     expect(onClose).toHaveBeenCalled();
+  });
+});
+
+describe('CollectionScreen board game identity', () => {
+  const gameLibrary: LibibLibrary = {
+    id: 21,
+    title: 'Board Games',
+    unique_count: 2,
+    language: 'en',
+  };
+
+  const gameItems = [
+    {
+      id: 'g1',
+      title: 'Brass',
+      creators: 'Martin Wallace',
+      publisher: 'Roxley',
+      item_type: 'boardgame',
+      players: '2–4',
+      play_time: '120 min',
+      age_group: '14+',
+      ean_isbn13: '5060453692998',
+    },
+    {
+      id: 'g2',
+      title: 'Cascadia',
+      creators: 'Randy Flynn',
+      publisher: 'Flatout Games',
+      item_type: 'boardgame',
+      players: '1–4',
+      play_time: '45 min',
+    },
+  ];
+
+  beforeEach(() => {
+    mockGetAllItems.mockResolvedValue(gameItems);
+  });
+
+  it('dresses the shelf as a games room', async () => {
+    await renderScreen({ library: gameLibrary });
+
+    expect(await screen.findByText('YOUR GAME SHELF')).toBeTruthy();
+    expect(screen.getByText('Designer')).toBeTruthy();
+    expect(screen.getByText('GAME CATALOGUE')).toBeTruthy();
+    expect(screen.getByText('Worlds in boxes, waiting for the table.')).toBeTruthy();
+    expect(screen.getByText('Sorted into 1 shelf. Tap a box to open the card.')).toBeTruthy();
+    expect(screen.getAllByText('Games').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Designers').length).toBeGreaterThan(0);
+  });
+
+  it('opens a game card with its table facts', async () => {
+    await rememberBoxSize(['5060453692998'], {
+      lengthMm: 370,
+      widthMm: 300,
+      depthMm: 70,
+      weightG: 1701,
+      source: 'bgg-version',
+      updatedAt: Date.now(),
+    });
+    await renderScreen({ library: gameLibrary });
+    await screen.findByText('YOUR GAME SHELF');
+
+    await fireEvent.press(screen.getAllByText('Brass')[0]);
+
+    expect(await screen.findByText('FROM THE GAME SHELF')).toBeTruthy();
+    expect(screen.getByText('Players')).toBeTruthy();
+    expect(screen.getAllByText('2–4').length).toBeGreaterThan(0);
+    expect(screen.getByText('120 min')).toBeTruthy();
+    expect(screen.getByText('14+')).toBeTruthy();
+    expect(screen.getByText('UPC / EAN')).toBeTruthy();
+    expect(screen.getByText('5060453692998')).toBeTruthy();
+    expect(screen.getByText('Box')).toBeTruthy();
+    expect(screen.getByText('370 × 300 × 70 mm')).toBeTruthy();
+    expect(screen.getByText('1.70 kg')).toBeTruthy();
   });
 });
 

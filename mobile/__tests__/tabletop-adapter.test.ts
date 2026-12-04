@@ -131,6 +131,44 @@ function bggXml() {
   `;
 }
 
+function bggVersionXml() {
+  return `
+    <item id="123">
+      <name type="primary" value="BGG Game" />
+      <link type="boardgamedesigner" value="Designer One" />
+      <link type="boardgamepublisher" value="BGG Publisher" />
+      <minplayers value="2" />
+      <maxplayers value="4" />
+      <minplaytime value="30" />
+      <maxplaytime value="60" />
+      <minage value="10" />
+      <yearpublished value="2020" />
+      <description>A description from BoardGameGeek.</description>
+      <image>https://bgg.example.com/cover.jpg</image>
+      <versions>
+        <item type="boardgameversion" id="456">
+          <name type="primary" value="English edition" />
+          <yearpublished value="2013" />
+          <link type="language" value="English" />
+          <link type="boardgamepublisher" value="BGG Publisher" />
+          <width value="11.811" />
+          <length value="14.57" />
+          <depth value="2.76" />
+          <weight value="3.75" />
+        </item>
+        <item type="boardgameversion" id="789">
+          <name type="primary" value="German edition" />
+          <yearpublished value="2014" />
+          <link type="language" value="German" />
+          <width value="11.7" />
+          <length value="11.7" />
+          <depth value="2.8" />
+        </item>
+      </versions>
+    </item>
+  `;
+}
+
 function routeText(options: { goUpc?: string; bgg?: string; retailer?: string } = {}) {
   mockFetchText.mockImplementation(async (url: string) => {
     if (url.includes('go-upc.com')) return options.goUpc ?? '<html></html>';
@@ -452,8 +490,8 @@ describe('resolveGame', () => {
     const item = await tabletopAdapter.resolve(upc, { bggToken: 'token-123' });
 
     expect(mockFetchText).toHaveBeenCalledWith(
-      'https://boardgamegeek.com/xmlapi2/thing?id=123&type=boardgame',
-      12000,
+      'https://boardgamegeek.com/xmlapi2/thing?id=123&type=boardgame&versions=1',
+      20000,
       expect.objectContaining({ Authorization: 'Bearer token-123' }),
     );
     expect(item).toMatchObject({
@@ -480,6 +518,97 @@ describe('resolveGame', () => {
       expect.any(Number),
       expect.objectContaining({ Authorization: 'Bearer abc' }),
     );
+  });
+
+  it('uses the verified BGG edition dimensions', async () => {
+    routeJson(
+      gameUpcPayload({
+        bgg_info: [
+          {
+            ...gameUpcPayload().bgg_info[0],
+            versions: [{ version_id: 456, language: 'eng', published: 2020 }],
+          },
+        ],
+      }),
+    );
+    routeText({ bgg: bggVersionXml() });
+
+    const item = await tabletopAdapter.resolve(upc, { bggToken: 'token' });
+
+    expect(item).toMatchObject({
+      boxLengthMm: 370,
+      boxWidthMm: 300,
+      boxDepthMm: 70,
+      boxWeightG: 1701,
+      boxVersionId: 456,
+      boxSizeSource: 'bgg-version',
+    });
+  });
+
+  it('uses a typical edition when the scanned edition is unknown', async () => {
+    routeJson(
+      gameUpcPayload({
+        bgg_info_status: 'suggested',
+        bgg_info: [
+          {
+            ...gameUpcPayload().bgg_info[0],
+            confidence: 93,
+            version_status: 'suggested',
+            versions: [],
+          },
+        ],
+      }),
+    );
+    routeText({ bgg: bggVersionXml() });
+
+    const item = await tabletopAdapter.resolve(upc, { bggToken: 'token' });
+
+    expect(item).toMatchObject({
+      boxLengthMm: 334,
+      boxWidthMm: 299,
+      boxDepthMm: 71,
+      boxSizeSource: 'bgg-representative',
+    });
+    expect(item?.boxVersionId).toBeUndefined();
+  });
+
+  it('uses the matching language edition when the version id is missing', async () => {
+    routeJson(
+      gameUpcPayload({
+        bgg_info: [
+          {
+            ...gameUpcPayload().bgg_info[0],
+            versions: [{ language: 'eng' }],
+          },
+        ],
+      }),
+    );
+    routeText({ bgg: bggVersionXml() });
+
+    const item = await tabletopAdapter.resolve(upc, { bggToken: 'token' });
+
+    expect(item).toMatchObject({
+      boxLengthMm: 370,
+      boxWidthMm: 300,
+      boxDepthMm: 70,
+      boxSizeSource: 'bgg-representative',
+    });
+    expect(item?.boxVersionId).toBeUndefined();
+  });
+
+  it('keeps basic BGG data when the versions request fails', async () => {
+    routeJson(gameUpcPayload());
+    mockFetchText.mockImplementation(async (url: string) => {
+      if (url.includes('versions=1')) return '';
+      if (url.includes('go-upc.com')) return '<html></html>';
+      if (url.includes('boardgamegeek.com/xmlapi2')) return bggXml();
+      return '<html></html>';
+    });
+
+    const item = await tabletopAdapter.resolve(upc, { bggToken: 'token' });
+
+    expect(item?.title).toBe('BGG Game');
+    expect(item?.boxLengthMm).toBeUndefined();
   });
 
   it('does not call BoardGameGeek without a token', async () => {

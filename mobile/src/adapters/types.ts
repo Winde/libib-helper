@@ -1,4 +1,5 @@
 import type { NormalizedBarcode } from '../isbn';
+import type { BoxSizeSource } from '../boxSizes';
 import type { LibibItemType } from '../libib';
 
 export interface AdapterSettings {
@@ -27,6 +28,13 @@ export interface AdapterItem {
   players?: string;
   playTime?: string;
   ageGroup?: string;
+  /** Physical box size in millimeters, when a source provides an edition. */
+  boxLengthMm?: number;
+  boxWidthMm?: number;
+  boxDepthMm?: number;
+  boxWeightG?: number;
+  boxVersionId?: number;
+  boxSizeSource?: BoxSizeSource;
 }
 
 export interface AdapterDefaults {

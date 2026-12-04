@@ -49,6 +49,8 @@ import {
 import type { AdapterSettings } from './src/adapters/types';
 import { AdapterSettingsModal } from './src/AdapterSettings';
 import { CollectionScreen } from './src/CollectionScreen';
+import { BackButton } from './src/BackButton';
+import { boxKeysFor, boxSizeFromItem, rememberBoxSize } from './src/boxSizes';
 import { LANGUAGES, languageLabel, replaceLanguageTag, tagsToText } from './src/tags';
 import { checkForUpdate, checkForUpdateDetailed, downloadAndInstallUpdate, type AppUpdate } from './src/updater';
 import { File, Paths } from 'expo-file-system';
@@ -713,6 +715,10 @@ function ScannerScreen({
           : null;
 
         if (outcome) {
+          const box = boxSizeFromItem(outcome.item);
+          if (box) {
+            void rememberBoxSize(boxKeysFor(outcome.item), box).catch(() => {});
+          }
           setReview(draftFromLookup(outcome));
           setResult(null);
           void addHistory({
@@ -1152,9 +1158,7 @@ function ReviewScreen({
             {library.title}
           </Text>
         </View>
-        <Pressable onPress={onCancel} style={styles.topAction}>
-          <Text style={styles.backText}>‹ Back</Text>
-        </Pressable>
+        <BackButton label="Back" tone="accent" onPress={onCancel} />
       </View>
 
       <ScrollView
@@ -1783,11 +1787,6 @@ const styles = StyleSheet.create({
     color: colors.accentInk,
     fontSize: 11,
     fontWeight: '800',
-  },
-  backText: {
-    color: colors.accent,
-    fontSize: 14,
-    fontWeight: '700',
   },
   updateBanner: {
     flexDirection: 'row',

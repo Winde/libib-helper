@@ -44,8 +44,9 @@ const GAME_SHOPS = [
 ];
 
 interface GameUpcVersion {
+  version_id?: number;
   name?: string;
-  published?: string;
+  published?: string | number;
   language?: string;
 }
 
@@ -356,21 +357,199 @@ function playTimeRange(
   return value ? `${value} min` : '';
 }
 
+interface BggVersion {
+  id: number;
+  name: string;
+  year?: string;
+  language?: string;
+  publisher?: string;
+  lengthIn?: number;
+  widthIn?: number;
+  depthIn?: number;
+  weightLb?: number;
+}
+
+interface BggBoxHint {
+  versionId?: number;
+  language?: string;
+  year?: string;
+}
+
+function positiveNumber(value: string | undefined): number | undefined {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+function tagNumber(xml: string, name: string): number | undefined {
+  const attr = tagsNamed(xml, name)[0]?.value;
+  return positiveNumber(attr) ?? positiveNumber(tagText(xml, name));
+}
+
+/**
+ * BGG returns every edition inside <versions> when versions=1 is requested.
+ * The edition id is the same id GameUPC returns, which lets us use the exact
+ * box that was scanned instead of an average shape.
+ */
+function parseBggVersions(xml: string): BggVersion[] {
+  const block = xml.match(/<versions\b[^>]*>([\s\S]*?)<\/versions>/i)?.[1];
+  if (!block) return [];
+
+  const versions: BggVersion[] = [];
+  const pattern = /<item\b([^>]*)>([\s\S]*?)<\/item>/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = pattern.exec(block))) {
+    const attrs = parseAttrs(match[1]);
+    const id = Number(attrs.id);
+    if (attrs.type !== 'boardgameversion' || !Number.isFinite(id) || id <= 0) continue;
+
+    const body = match[2];
+    const names = tagsNamed(body, 'name');
+    const links = tagsNamed(body, 'link');
+    const name = names.find((entry) => entry.type === 'primary')?.value ?? names[0]?.value ?? '';
+    const language = links.find((entry) => entry.type === 'language')?.value;
+    const publisher = links.find((entry) => entry.type === 'boardgamepublisher')?.value;
+    const year = tagsNamed(body, 'yearpublished')[0]?.value;
+    const lengthIn = tagNumber(body, 'length');
+    const widthIn = tagNumber(body, 'width');
+    const depthIn = tagNumber(body, 'depth');
+    const weightLb = tagNumber(body, 'weight');
+
+    if (!lengthIn && !widthIn && !depthIn) continue;
+
+    versions.push({
+      id,
+      name,
+      year: year || undefined,
+      language: language || undefined,
+      publisher: publisher || undefined,
+      lengthIn,
+      widthIn,
+      depthIn,
+      weightLb,
+    });
+  }
+
+  return versions;
+}
+
+function median(values: number[]): number {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0
+    ? (sorted[middle - 1] + sorted[middle]) / 2
+    : sorted[middle];
+}
+
+function boxFromVersion(version: BggVersion, source: 'bgg-version' | 'bgg-representative'): Partial<AdapterItem> | null {
+  const { lengthIn, widthIn, depthIn } = version;
+  if (!lengthIn || !widthIn || !depthIn) return null;
+
+  const lengthMm = Math.round(lengthIn * 25.4);
+  const widthMm = Math.round(widthIn * 25.4);
+  const depthMm = Math.round(depthIn * 25.4);
+
+  // Reject placeholder or nonsensical version measurements.
+  if (
+    lengthMm < 50 ||
+    lengthMm > 1200 ||
+    widthMm < 30 ||
+    widthMm > 1200 ||
+    depthMm < 4 ||
+    depthMm > 500
+  ) {
+    return null;
+  }
+
+  return {
+    boxLengthMm: lengthMm,
+    boxWidthMm: widthMm,
+    boxDepthMm: depthMm,
+    boxWeightG:
+      version.weightLb && version.weightLb > 0
+        ? Math.round(version.weightLb * 453.59237)
+        : undefined,
+    boxVersionId: source === 'bgg-version' ? version.id : undefined,
+    boxSizeSource: source,
+  };
+}
+
+function representativeBox(versions: BggVersion[]): Partial<AdapterItem> | null {
+  const measured = versions.filter(
+    (version) => version.lengthIn && version.widthIn && version.depthIn,
+  );
+  if (!measured.length) return null;
+
+  const representative: BggVersion = {
+    id: 0,
+    name: 'Representative edition',
+    lengthIn: median(measured.map((version) => version.lengthIn as number)),
+    widthIn: median(measured.map((version) => version.widthIn as number)),
+    depthIn: median(measured.map((version) => version.depthIn as number)),
+    weightLb: median(
+      measured
+        .map((version) => version.weightLb)
+        .filter((value): value is number => Boolean(value)),
+    ),
+  };
+
+  return boxFromVersion(representative, 'bgg-representative');
+}
+
+function selectBggBox(versions: BggVersion[], hint: BggBoxHint): Partial<AdapterItem> | null {
+  const measured = versions.filter(
+    (version) => version.lengthIn && version.widthIn && version.depthIn,
+  );
+  if (!measured.length) return null;
+
+  if (hint.versionId) {
+    const exact = measured.find((version) => version.id === hint.versionId);
+    if (exact) return boxFromVersion(exact, 'bgg-version');
+  }
+
+  const language = languageLabel(hint.language);
+  if (language) {
+    const matches = measured.filter(
+      (version) => languageLabel(version.language) === language,
+    );
+    if (matches.length) {
+      const year = Number(hint.year);
+      const withYear = Number.isFinite(year)
+        ? matches.filter((version) => Number(version.year) === year)
+        : [];
+      return boxFromVersion(withYear[0] ?? matches[0], 'bgg-representative');
+    }
+  }
+
+  const year = Number(hint.year);
+  if (Number.isFinite(year)) {
+    const matches = measured.filter((version) => Number(version.year) === year);
+    if (matches.length) return boxFromVersion(matches[0], 'bgg-representative');
+  }
+
+  return representativeBox(measured);
+}
+
 async function lookupBgg(
   bggId: number,
   token: string,
+  boxHint: BggBoxHint = {},
 ): Promise<Partial<AdapterItem> | null> {
   const bearer = token.trim().replace(/^Bearer\s+/i, '');
   if (!bearer) return null;
 
-  const xml = await fetchText(
-    `https://boardgamegeek.com/xmlapi2/thing?id=${bggId}&type=boardgame`,
-    12000,
-    {
-      Authorization: `Bearer ${bearer}`,
-      Accept: 'application/xml,text/xml,*/*',
-    },
-  );
+  const baseUrl = `https://boardgamegeek.com/xmlapi2/thing?id=${bggId}&type=boardgame`;
+  const headers = {
+    Authorization: `Bearer ${bearer}`,
+    Accept: 'application/xml,text/xml,*/*',
+  };
+
+  // Versions are optional: if the extra payload fails, keep the basic item.
+  let xml = await fetchText(`${baseUrl}&versions=1`, 20000, headers);
+  if (!xml || !/<item\b/i.test(xml)) {
+    xml = await fetchText(baseUrl, 12000, headers);
+  }
   if (!xml || !/<item\b/i.test(xml)) return null;
 
   const names = tagsNamed(xml, 'name');
@@ -393,6 +572,7 @@ async function lookupBgg(
   const description = tagText(xml, 'description');
   const image = tagText(xml, 'image');
   const thumbnail = tagText(xml, 'thumbnail');
+  const box = selectBggBox(parseBggVersions(xml), boxHint);
 
   return {
     title: primary?.value || undefined,
@@ -404,6 +584,7 @@ async function lookupBgg(
     players: playerRange(minPlayers, maxPlayers),
     playTime: playTimeRange(minPlayTime, maxPlayTime, playingTime),
     ageGroup: minAge ? `${minAge}+` : '',
+    ...(box ?? {}),
   };
 }
 
@@ -473,6 +654,12 @@ function mergeItem(base: AdapterItem, extra: Partial<AdapterItem>): AdapterItem 
     players: extra.players || base.players,
     playTime: extra.playTime || base.playTime,
     ageGroup: extra.ageGroup || base.ageGroup,
+    boxLengthMm: extra.boxLengthMm || base.boxLengthMm,
+    boxWidthMm: extra.boxWidthMm || base.boxWidthMm,
+    boxDepthMm: extra.boxDepthMm || base.boxDepthMm,
+    boxWeightG: extra.boxWeightG || base.boxWeightG,
+    boxVersionId: extra.boxVersionId ?? base.boxVersionId,
+    boxSizeSource: extra.boxSizeSource || base.boxSizeSource,
     language: base.language || extra.language,
     sourceUrl: extra.sourceUrl || base.sourceUrl,
     sourceName: extra.sourceName || base.sourceName,
@@ -579,6 +766,8 @@ async function resolveGame(
   const info = gameUpc?.info;
   const payload = gameUpc?.payload;
   const confidence = info?.confidence ?? 0;
+  const verifiedVersion =
+    info?.version_status === 'verified' ? info.versions?.[0] : undefined;
   const trusted =
     Boolean(info?.name) &&
     (payload?.bgg_info_status === 'verified' || confidence >= GAMEUPC_TRUSTED_CONFIDENCE);
@@ -611,7 +800,11 @@ async function resolveGame(
   }
 
   if (bggId && settings.bggToken) {
-    const bgg = await lookupBgg(bggId, settings.bggToken);
+    const bgg = await lookupBgg(bggId, settings.bggToken, {
+      versionId: verifiedVersion?.version_id,
+      language: verifiedVersion?.language ?? item.language,
+      year: String(verifiedVersion?.published ?? item.publishDate ?? '').slice(0, 4),
+    });
     if (bgg) item = mergeItem(item, bgg);
   }
 

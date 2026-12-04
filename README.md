@@ -19,6 +19,7 @@ An Android/Expo scanner for role-playing games and tabletop games that adds item
 - A collection can enable one or several adapters. The ordered list is stored on the device, keyed by Libib collection id.
 - Pre-filled, editable review form with the fields for the winning item type (ISBN for books; UPC/EAN, players, play time and age group for board games).
 - Collection shelves: browse a collection as cover shelves or a compact index, arranged by title, creator, publisher, language, year, item type, tag or recency.
+- Board game collections use a wooden crate view. With a BoardGameGeek token, cover proportions and box thickness come from the matching BGG edition's version dimensions; editions without data fall back to a neutral standard box.
 - Libib manual entry + separate cover upload.
 - Optional API keys for BoardGameGeek and GameUPC, stored in the system secure store.
 - Duplicate and not-found handling, scan locking to avoid repeated requests.

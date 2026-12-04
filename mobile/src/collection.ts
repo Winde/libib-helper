@@ -1,4 +1,5 @@
 import { LANGUAGES, languageLabel, normalizeTags } from './tags';
+import type { BoxSize } from './boxSizes';
 
 /** A Libib item reduced to the fields the collection views can sort and group by. */
 export interface CollectionItem {
@@ -19,6 +20,8 @@ export interface CollectionItem {
   players: string;
   playTime: string;
   ageGroup: string;
+  /** Local, edition-aware box profile attached by CollectionScreen. */
+  box?: BoxSize;
   addedAt?: number;
 }
 
