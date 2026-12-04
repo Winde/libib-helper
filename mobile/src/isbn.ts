@@ -13,6 +13,14 @@ export function onlyDigits(value: string): string {
   return value.replace(/\D+/g, '');
 }
 
+/** Keeps an ISBN-10 check digit (`X`) while removing separators. */
+function cleanIdentifier(value: string): string {
+  const compact = value.replace(/[\s-]/g, '').toUpperCase();
+  if (/^\d{10,13}$/.test(compact)) return compact;
+  if (/^\d{9}X$/.test(compact)) return compact;
+  return '';
+}
+
 export function isValidISBN13(value: string): boolean {
   const digits = onlyDigits(value);
   if (digits.length !== 13) return false;
@@ -64,7 +72,10 @@ export function isbn13To10(value: string): string | undefined {
 }
 
 export function normalizeBarcode(raw: string): NormalizedBarcode {
-  const digits = onlyDigits(raw);
+  // ISBN-10 can end in X, so keep that character for the 10-character shape.
+  const compact = raw.replace(/[\s-]/g, '').toUpperCase();
+  const isIsbn10Shape = /^\d{9}[\dX]$/.test(compact);
+  const digits = isIsbn10Shape ? compact : onlyDigits(raw);
   if (digits.length === 13) {
     if (digits.startsWith('978') || digits.startsWith('979')) {
       return {
@@ -111,8 +122,8 @@ export function extractIdentifier(raw: string): string {
       for (const key of ['isbn13', 'isbn', 'ean', 'ean13', 'upc', 'barcode', 'identifier']) {
         const value = payload[key];
         if (typeof value === 'string' || typeof value === 'number') {
-          const digits = onlyDigits(String(value));
-          if (digits.length >= 10 && digits.length <= 13) return digits;
+          const identifier = cleanIdentifier(String(value));
+          if (identifier.length >= 10 && identifier.length <= 13) return identifier;
         }
       }
     } catch {
@@ -120,13 +131,13 @@ export function extractIdentifier(raw: string): string {
     }
   }
 
-  const compact = trimmed.replace(/[\s-]/g, '');
-  if (/^\d{10,13}$/.test(compact)) return compact;
+  const exact = cleanIdentifier(trimmed);
+  if (exact) return exact;
 
   const match = trimmed.match(/(?:97[89][\s-]?)?(?:\d[\s-]?){9}[\dXx]/);
   if (match) {
-    const digits = onlyDigits(match[0]);
-    if (digits.length === 10 || digits.length === 13) return digits;
+    const identifier = cleanIdentifier(match[0]);
+    if (identifier.length === 10 || identifier.length === 13) return identifier;
   }
 
   return '';
