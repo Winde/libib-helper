@@ -1,6 +1,5 @@
 import type { NormalizedBarcode } from '../isbn';
 import { languageLabel } from '../tags';
-import { lookupDevirProduct } from './devir';
 import type { AdapterItem, AdapterSettings, LookupAdapter } from './types';
 import {
   decodeEntities,
@@ -33,7 +32,6 @@ const GAME_SHOPS = [
   'goblingames.es',
   'mishigeek.com',
   'fnac.es',
-  'deviramericas.com',
   'tablerum.com',
   'agapea.com',
   'libreriaserendipia.com',
@@ -570,12 +568,6 @@ async function resolveGame(
   code: NormalizedBarcode,
   settings: AdapterSettings,
 ): Promise<AdapterItem | null> {
-  // Barcode-first publisher catalogue. If the code belongs to a Devir product,
-  // this is authoritative and independent of GameUPC, Go-UPC, search engines
-  // or a BGG token.
-  const devir = await lookupDevirProduct(code);
-  if (devir) return devir;
-
   let item: AdapterItem | null = null;
   let bggId: number | undefined;
 
@@ -646,7 +638,7 @@ export const tabletopAdapter: LookupAdapter = {
   label: 'Tabletop games',
   shortLabel: 'Tabletop',
   description:
-    'Looks up a UPC on GameUPC and Go-UPC, checks Devir\'s catalogue by barcode, enriches with BoardGameGeek when an API token is set, and falls back to board game shops.',
+    'Looks up a UPC on GameUPC and Go-UPC, enriches with BoardGameGeek when an API token is set, and falls back to board game shops.',
   itemType: 'boardgame',
   accepts: (code) => code.kind === 'upc' || code.kind === 'ean13',
   resolve: (code, settings) => resolveGame(code, settings),
