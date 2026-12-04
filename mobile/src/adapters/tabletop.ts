@@ -1,4 +1,5 @@
 import type { NormalizedBarcode } from '../isbn';
+import { languageLabel } from '../tags';
 import type { AdapterItem, AdapterSettings, LookupAdapter } from './types';
 import {
   decodeEntities,
@@ -20,6 +21,26 @@ const GAME_SHOPS = [
   '401games.ca',
   'frontlinehobbies.com.au',
   'boardgameoracle.com',
+  // Spanish and European shops are important for 84-prefix EANs.
+  'dungeonmarvels.com',
+  'juegosdelamesaredonda.com',
+  'turolgames.com',
+  'masterofgames.es',
+  'dadosfuera.com',
+  'zacatrus.es',
+  'elduendejuegos.com',
+  'goblingames.es',
+  'mishigeek.com',
+  'fnac.es',
+  'deviramericas.com',
+  'tablerum.com',
+  'agapea.com',
+  'libreriaserendipia.com',
+  'ludonauta.es',
+  'holocubierta.com',
+  'empiregames.es',
+  // Amazon is useful for covers but mixes in books, music and video, so it
+  // stays last and its pages are filtered below.
   'amazon.com',
 ];
 
@@ -49,6 +70,234 @@ interface GameUpcResponse {
   bgg_info?: GameUpcInfo[];
 }
 
+interface GoUpcInfo {
+  title: string;
+  brand: string;
+  category: string;
+  description: string;
+  image?: string;
+}
+
+const goUpcCache = new Map<string, GoUpcInfo>();
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function cleanTabletopTitle(value: string, brand: string): string {
+  let title = value.replace(/\s+/g, ' ').trim();
+
+  if (brand) {
+    title = title.replace(new RegExp(`^${escapeRegExp(brand)}\\s+`, 'i'), '');
+  }
+
+  title = title
+    .replace(
+      /\s*[-|–—]\s*(juego de mesa|juego de cartas|juegos de mesa|board game|card game|family game)\s*$/i,
+      '',
+    )
+    .replace(
+      /\s*\((juego de mesa|juego de cartas|juegos de mesa|board game|card game)\)\s*$/i,
+      '',
+    )
+    .trim();
+
+  return title || value;
+}
+
+/**
+ * A title search for a game can also match a novel, a soundtrack or a video.
+ * Reject those pages rather than writing their description into a game record.
+ */
+function looksLikeDifferentMedia(value: string): boolean {
+  return /(kindle|paperback|hardcover|audiobook|e-?book|thriller|free download|borrow|blu-?ray|\bdvd\b|prime video|discogs|wowhead|imdb|goodreads)/i.test(
+    value,
+  );
+}
+
+const TITLE_STOP_WORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'from',
+  'this',
+  'that',
+  'new',
+  'edition',
+  'version',
+  'board',
+  'game',
+  'games',
+  'card',
+  'cards',
+  'juego',
+  'juegos',
+  'mesa',
+  'cartas',
+  'de',
+  'del',
+  'la',
+  'el',
+  'los',
+  'las',
+  'y',
+]);
+
+function titleWords(value: string): string[] {
+  return value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .split(' ')
+    .filter((word) => word.length > 2 && !TITLE_STOP_WORDS.has(word));
+}
+
+/** True when two titles share a meaningful word, e.g. Gloomhaven. */
+function titlesOverlap(a: string, b: string): boolean {
+  const words = new Set(titleWords(a));
+  return titleWords(b).some((word) => words.has(word));
+}
+
+function isGameGoUpc(info: GoUpcInfo): boolean {
+  if (info.category) {
+    return /(games?|toys?|juegos?|juguetes?|hobby|collectibles?)/i.test(info.category);
+  }
+
+  if (/(games?|juegos?|toys?|hobby)/i.test(info.brand)) return true;
+
+  return /(juego de mesa|juegos de mesa|juego de cartas|board game|card game|expansion)/i.test(
+    `${info.title} ${info.description}`,
+  );
+}
+
+const LANGUAGE_LABELS: Record<string, string> = {
+  castellano: 'spanish',
+  español: 'spanish',
+  espanol: 'spanish',
+  spanish: 'spanish',
+  inglés: 'english',
+  ingles: 'english',
+  english: 'english',
+  francés: 'french',
+  frances: 'french',
+  french: 'french',
+  alemán: 'german',
+  aleman: 'german',
+  german: 'german',
+  italiano: 'italian',
+  italian: 'italian',
+  portugués: 'portuguese',
+  portugues: 'portuguese',
+  portuguese: 'portuguese',
+  catalán: 'catalan',
+  catalan: 'catalan',
+  català: 'catalan',
+  neerlandés: 'dutch',
+  dutch: 'dutch',
+  polaco: 'polish',
+  polish: 'polish',
+  ruso: 'russian',
+  russian: 'russian',
+  japonés: 'japanese',
+  japanese: 'japanese',
+};
+
+function languageFromValue(value: string): string | undefined {
+  const text = stripTags(value).toLowerCase();
+  for (const [alias, label] of Object.entries(LANGUAGE_LABELS)) {
+    if (
+      new RegExp(
+        `(^|[^a-záéíóúñü])${escapeRegExp(alias)}([^a-záéíóúñü]|$)`,
+        'i',
+      ).test(text)
+    ) {
+      return label;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Only trust an explicit product language: JSON-LD inLanguage, a field such as
+ * "Idioma: Castellano", or "(castellano)" in the product title. Site UI language
+ * is deliberately ignored, and an absent value stays absent.
+ */
+function languageFromPage(
+  html: string,
+  page: { title: string; language: string },
+  result: { title: string },
+): string | undefined {
+  if (page.language) return page.language;
+
+  const explicit = html.match(
+    /(?:Idioma|Language)\s*:?\s*(?:<[^>]+>\s*)*([^<\n]{2,40})/i,
+  );
+  if (explicit) {
+    const language = languageFromValue(explicit[1]);
+    if (language) return language;
+  }
+
+  return languageFromValue(`${result.title} ${page.title}`);
+}
+
+function normalizedTitle(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Publisher shops often state the edition language explicitly. Devir's shop
+ * exposes a WordPress search API and per-product JSON-LD with both inLanguage
+ * and the GTIN, which lets us confirm the language belongs to this barcode.
+ * This is intentionally narrow: an unknown publisher returns undefined rather
+ * than guessing from the collection or the EAN prefix.
+ */
+async function lookupPublisherLanguage(
+  item: AdapterItem,
+  code: NormalizedBarcode,
+): Promise<string | undefined> {
+  if (!/devir/i.test(item.publisher)) return undefined;
+
+  const payload = await fetchJson(
+    `https://deviramericas.com/wp-json/wp/v2/search?search=${encodeURIComponent(
+      item.title,
+    )}&per_page=5`,
+    9000,
+  );
+  const entries = Array.isArray(payload) ? payload : [];
+  const candidates = entries
+    .map((entry) => asRecord(entry))
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry))
+    .map((entry) => ({
+      title: typeof entry.title === 'string' ? entry.title : '',
+      url: typeof entry.url === 'string' ? entry.url : '',
+    }))
+    .filter(
+      (entry) =>
+        entry.title && entry.url && titlesOverlap(item.title, entry.title),
+    );
+
+  const exact = candidates.find(
+    (entry) => normalizedTitle(entry.title) === normalizedTitle(item.title),
+  );
+  const chosen = exact ?? candidates[0];
+  if (!chosen) return undefined;
+
+  const html = await fetchText(chosen.url, 10000);
+  if (!html || !html.includes(code.digits)) return undefined;
+
+  const match = html.match(/"inLanguage"\s*:\s*"([^"]+)"/i);
+  if (!match) return undefined;
+
+  return languageLabel(match[1]) || undefined;
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object'
     ? (value as Record<string, unknown>)
@@ -68,6 +317,56 @@ async function lookupGameUpc(
 
   const infos = Array.isArray(payload.bgg_info) ? payload.bgg_info : [];
   return { payload, info: infos[0] };
+}
+
+/**
+ * Go-UPC is a free, no-key barcode database with crowdsourced game entries.
+ * It is especially useful for Spanish EANs that GameUPC does not know or only
+ * suggests at low confidence.
+ */
+async function lookupGoUpc(upc: string): Promise<GoUpcInfo | null> {
+  const cached = goUpcCache.get(upc);
+  if (cached) return cached;
+
+  const url = `https://go-upc.com/search?q=${encodeURIComponent(upc)}`;
+  let html = await fetchText(url, 10000);
+  if (!html) {
+    // Go-UPC rate-limits bursts with 429. One short retry covers the common
+    // case without adding latency to successful lookups.
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    html = await fetchText(url, 10000);
+  }
+  if (!html) return null;
+
+  const title = html.match(/<h1[^>]*class="product-name"[^>]*>([\s\S]*?)<\/h1>/i);
+  if (!title) return null;
+
+  const imageBlock = html.match(
+    /<figure[^>]*class="product-image[^"]*"[^>]*>([\s\S]*?)<\/figure>/i,
+  );
+  const image = imageBlock?.[1].match(/<img[^>]+src="([^"]+)"/i)?.[1];
+  const brand = html.match(
+    /<td[^>]*class="metadata-label"[^>]*>\s*Brand\s*<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>/i,
+  )?.[1];
+  const category = html.match(
+    /<td[^>]*class="metadata-label"[^>]*>\s*Category\s*<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>/i,
+  )?.[1];
+  const description = html.match(
+    /<h2>\s*Description\s*<\/h2>\s*<span>([\s\S]*?)<\/span>/i,
+  )?.[1];
+
+  const info: GoUpcInfo = {
+    title: stripTags(title[1]),
+    brand: brand ? stripTags(brand) : '',
+    category: category ? stripTags(category) : '',
+    description: description ? stripTags(description) : '',
+    image: image ? decodeEntities(image) : undefined,
+  };
+
+  if (!isGameGoUpc(info)) return null;
+  if (looksLikeDifferentMedia(`${info.title} ${info.description}`)) return null;
+  goUpcCache.set(upc, info);
+  return info;
 }
 
 function parseAttrs(value: string): Record<string, string> {
@@ -196,7 +495,26 @@ function itemFromGameUpc(
     sourceNote: note,
     // Only trust the version language when GameUPC matched the exact version.
     // Otherwise the first version in the list can be an unrelated printing.
-    language: info.version_status === 'verified' ? version?.language : undefined,
+    language:
+      info.version_status === 'verified'
+        ? languageLabel(version?.language ?? '') || undefined
+        : undefined,
+  };
+}
+
+function itemFromGoUpc(info: GoUpcInfo, code: NormalizedBarcode): AdapterItem {
+  return {
+    barcode: code.digits,
+    upc: code.kind === 'upc' ? code.digits : undefined,
+    title: cleanTabletopTitle(info.title, info.brand),
+    creators: '',
+    publisher: info.brand,
+    publishDate: '',
+    description: info.description,
+    price: '',
+    coverUrl: info.image,
+    sourceUrl: `https://go-upc.com/search?q=${encodeURIComponent(code.digits)}`,
+    sourceName: 'go-upc.com',
   };
 }
 
@@ -227,6 +545,7 @@ async function fromRetailer(code: NormalizedBarcode): Promise<AdapterItem | null
 
     const page = extractPage(html, result.url, result.title, result.snippet);
     if (!page.title && !page.image) continue;
+    if (looksLikeDifferentMedia(`${page.title} ${page.description}`)) continue;
 
     return {
       barcode: code.digits,
@@ -240,7 +559,7 @@ async function fromRetailer(code: NormalizedBarcode): Promise<AdapterItem | null
       coverUrl: page.image,
       sourceUrl: result.url,
       sourceName: result.host,
-      language: page.language,
+      language: languageFromPage(html, page, result),
     };
   }
 
@@ -251,34 +570,54 @@ async function fillFromRetailer(
   item: AdapterItem,
   code: NormalizedBarcode,
 ): Promise<AdapterItem> {
-  if (item.description && item.publisher && item.coverUrl && item.price) return item;
+  if (item.description && item.publisher && item.coverUrl && item.language) return item;
 
-  const query = item.title || code.digits;
-  const results = (await searchWeb(query, GAME_SHOPS)).filter(
-    (result) => result.score > 0,
-  );
   let next = { ...item };
+  const queries = [code.digits, item.title].filter(
+    (query, index, all): query is string => Boolean(query) && all.indexOf(query) === index,
+  );
 
-  for (const result of results.slice(0, 4)) {
-    const html = await fetchText(result.url);
-    if (!html) continue;
+  for (const query of queries) {
+    if (next.description && next.publisher && next.coverUrl && next.language) break;
 
-    const page = extractPage(html, result.url, result.title, result.snippet);
-    if (!next.creators && page.creators) next.creators = page.creators;
-    if (!next.description && page.description) next.description = page.description;
-    if (!next.publisher && (page.publisher || page.brand)) {
-      next.publisher = page.publisher || page.brand;
+    const results = (await searchWeb(query, GAME_SHOPS)).filter(
+      (result) => result.score > 0,
+    );
+
+    for (const result of results.slice(0, 4)) {
+      const html = await fetchText(result.url);
+      if (!html) continue;
+
+      const page = extractPage(html, result.url, result.title, result.snippet);
+      if (looksLikeDifferentMedia(`${page.title} ${page.description}`)) continue;
+
+      // A shop page found by title must at least be about the same game. A
+      // page found by barcode is accepted when it carries that barcode.
+      const pageMatches =
+        html.includes(code.digits) || titlesOverlap(next.title, page.title);
+      if (!pageMatches) continue;
+
+      if (!next.creators && page.creators) next.creators = page.creators;
+      if (!next.description && page.description) next.description = page.description;
+      if (!next.publisher && (page.publisher || page.brand)) {
+        next.publisher = page.publisher || page.brand;
+      }
+      if (!next.coverUrl && page.image) next.coverUrl = page.image;
+      if (!next.price && page.price) next.price = page.price;
+      if (!next.publishDate && page.published) next.publishDate = page.published.slice(0, 10);
+      if (!next.language) {
+        const language = languageFromPage(html, page, result);
+        if (language) next.language = language;
+      }
+
+      if (next.description && next.publisher && next.language) break;
     }
-    if (!next.coverUrl && page.image) next.coverUrl = page.image;
-    if (!next.price && page.price) next.price = page.price;
-    if (!next.publishDate && page.published) next.publishDate = page.published.slice(0, 10);
-    if (!next.language && page.language) next.language = page.language;
-
-    if (next.description && next.publisher) break;
   }
 
   return next;
 }
+
+const GAMEUPC_TRUSTED_CONFIDENCE = 80;
 
 async function resolveGame(
   code: NormalizedBarcode,
@@ -287,25 +626,56 @@ async function resolveGame(
   let item: AdapterItem | null = null;
   let bggId: number | undefined;
 
-  const gameUpc = await lookupGameUpc(
-    code.digits,
-    settings.gameUpcKey || GAMEUPC_TEST_KEY,
-  );
-  if (gameUpc?.info?.name) {
-    item = itemFromGameUpc(gameUpc.info, gameUpc.payload, code);
-    const id = Number(gameUpc.info.id);
+  const [gameUpc, goUpc] = await Promise.all([
+    lookupGameUpc(code.digits, settings.gameUpcKey || GAMEUPC_TEST_KEY),
+    lookupGoUpc(code.digits),
+  ]);
+
+  const info = gameUpc?.info;
+  const payload = gameUpc?.payload;
+  const confidence = info?.confidence ?? 0;
+  const trusted =
+    Boolean(info?.name) &&
+    (payload?.bgg_info_status === 'verified' || confidence >= GAMEUPC_TRUSTED_CONFIDENCE);
+
+  if (info?.name && payload && trusted) {
+    item = itemFromGameUpc(info, payload, code);
+    const id = Number(info.id);
     bggId = Number.isFinite(id) && id > 0 ? id : undefined;
   }
 
+  // A direct barcode record beats a low-confidence GameUPC suggestion. This is
+  // what catches Spanish EANs such as Devir's "Quest", where GameUPC guessed
+  // "Warhammer Quest" at 47%.
+  if (!item && goUpc) item = itemFromGoUpc(goUpc, code);
   if (!item) item = await fromRetailer(code);
+
+  if (!item && info?.name && payload) {
+    // Never write an unconfirmed low-confidence suggestion: GameUPC guessed
+    // "Warhammer Quest" for a Spanish Quest EAN at 47%. A miss is safer than a
+    // wrong item; the user can retry or use manual entry.
+    return null;
+  }
+
   if (!item) return null;
+
+  if (goUpc && titlesOverlap(item.title, goUpc.title)) {
+    if (!item.coverUrl && goUpc.image) item.coverUrl = goUpc.image;
+    if (!item.description && goUpc.description) item.description = goUpc.description;
+    if (!item.publisher && goUpc.brand) item.publisher = goUpc.brand;
+  }
 
   if (bggId && settings.bggToken) {
     const bgg = await lookupBgg(bggId, settings.bggToken);
     if (bgg) item = mergeItem(item, bgg);
   }
 
-  if (!settings.bggToken || !item.description || !item.publisher) {
+  if (!item.language) {
+    const publisherLanguage = await lookupPublisherLanguage(item, code);
+    if (publisherLanguage) item.language = publisherLanguage;
+  }
+
+  if (!item.description || !item.publisher || !item.language) {
     item = await fillFromRetailer(item, code);
   }
 
@@ -328,7 +698,7 @@ export const tabletopAdapter: LookupAdapter = {
   label: 'Tabletop games',
   shortLabel: 'Tabletop',
   description:
-    'Looks up a UPC on GameUPC, enriches it with BoardGameGeek when an API token is set, and falls back to board game shops.',
+    'Looks up a UPC on GameUPC and Go-UPC, enriches it with BoardGameGeek when an API token is set, and falls back to board game shops.',
   itemType: 'boardgame',
   accepts: (code) => code.kind === 'upc' || code.kind === 'ean13',
   resolve: (code, settings) => resolveGame(code, settings),

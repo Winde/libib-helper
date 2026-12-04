@@ -15,7 +15,7 @@ An Android/Expo scanner for role-playing games and tabletop games that adds item
 - Direct `add-item` for barcodes Libib knows, using the collection's item type.
 - Per-collection lookup adapters, enabled and ordered independently:
   - **RPG books** — ISBN lookup with the Spanish source shortcut, Open Library / Google Books and RPG retailers, quality-merged.
-  - **Tabletop games** — UPC/EAN lookup through GameUPC, optional BoardGameGeek enrichment, and board game shops.
+  - **Tabletop games** — UPC/EAN lookup through GameUPC and Go-UPC, optional BoardGameGeek enrichment, and board game shops.
 - A collection can enable one or several adapters. The ordered list is stored on the device, keyed by Libib collection id.
 - Pre-filled, editable review form with the fields for the winning item type (ISBN for books; UPC/EAN, players, play time and age group for board games).
 - Libib manual entry + separate cover upload.

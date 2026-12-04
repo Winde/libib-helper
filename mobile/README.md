@@ -19,7 +19,7 @@ The review step exists to correct bad enrichment (the web is not a catalog). It 
 Adapters are enabled and ordered **per collection**. Open **Adapters** on a collection or tap **Lookup** in the scanner top bar.
 
 - `rpg` — `src/adapters/rpg.ts`, wraps the existing enrichment pipeline in `src/enrichment.ts`. It accepts ISBN-10/ISBN-13, uses the Spanish ISBN shortcut, Open Library / Google Books and RPG retailers, and merges candidates by source quality.
-- `tabletop` — `src/adapters/tabletop.ts`. It accepts UPC-A and non-ISBN EAN-13, resolves the UPC through GameUPC, optionally enriches from BoardGameGeek with a token, and falls back to board game retailers.
+- `tabletop` — `src/adapters/tabletop.ts`. It accepts UPC-A and non-ISBN EAN-13, resolves the UPC through GameUPC and Go-UPC, optionally enriches from BoardGameGeek with a token, and falls back to board game retailers. GameUPC suggestions below 80% confidence are not trusted blindly: a direct Go-UPC record or an exact-barcode shop page wins.
 
 The ordered list is stored in AsyncStorage under `libib.adapters.v1`, keyed by Libib collection id. A collection with no stored list gets a suggestion based on its title (`board game` / `tabletop` → tabletop, otherwise RPG). API keys live in SecureStore under `libib.api-keys.v1`.
 
@@ -40,7 +40,8 @@ Cost is controlled inside the RPG pipeline (`src/enrichment.ts`): one direct pro
 ### Board game keys
 
 - **GameUPC** works with its public test key; a personal key can be pasted in the same dialog.
-- **BoardGameGeek** requires a registered application token (`https://boardgamegeek.com/applications`). With a token the adapter fills designers, publishers, player count, play time and minimum age. Without it, GameUPC still supplies title, year, cover and BGG link, and shops can supply description/price.
+- **Go-UPC** needs no key and is the fallback that identifies Spanish EANs such as Devir's *Quest* (`8436607941569`).
+- **BoardGameGeek** requires a registered application token (`https://boardgamegeek.com/applications`). With a token the adapter fills designers, publishers, player count, play time and minimum age. Without it, GameUPC/Go-UPC still supply title, year, cover and description where available, and shops can supply description/price.
 
 
 ## Run on a phone (no build)
@@ -99,12 +100,14 @@ Upload the resulting `.aab` to Play Console → Internal testing.
 - `9780786970117` — the alt-cover edition used during development. It is already in **RPG Test** from the API probe, so delete it in Libib first if you want to exercise the enrichment flow again.
 - Any RPG ISBN Libib does not know → third-party lookup → pre-filled review → add with cover.
 - `019962194719` (Gloomhaven), `029877030712` (Catan), `111111111117` (Splendor) — GameUPC test UPCs with verified BGG matches.
+- `8436607941569` (Quest, Devir) — GameUPC suggests the wrong game at 47%; Go-UPC must win and produce *Quest* with Devir as publisher.
+- `8415001033018` (No Time for Heroes) — GameUPC matches at 93%; without a BGG token, title/year/cover still fill.
 - `222222222224` (Tiny Towns) — GameUPC suggests a match with lower confidence; the review form should show the caveat in Notes.
-- `333333333331` — GameUPC misses; without a retailer hit the app should fall back to manual entry rather than accept an unrelated search result.
+- `333333333331` — GameUPC and Go-UPC miss; without a retailer hit the app should fall back to manual entry rather than accept an unrelated search result.
 
 ## Tags
 
-Tags are lowercased, trimmed and deduplicated before they are sent to Libib. A language tag (`english`, `spanish`, `french`, …) is added only when the source explicitly declares the item language (for example, JSON-LD `inLanguage`). There is no collection-language fallback: if the source is unsure, the item is left untagged and the review form starts with no language selected. You can add or clear a language manually.
+Tags are lowercased, trimmed and deduplicated before they are sent to Libib. A language tag (`english`, `spanish`, `french`, …) is added only when the source explicitly declares the item language. For books that is JSON-LD `inLanguage`; for tabletop games it is a verified GameUPC version, JSON-LD `inLanguage`, an explicit `Idioma`/`Language` product field, the edition in the product title (`castellano`, `english`, …), or a publisher catalog page whose GTIN matches the scanned barcode. There is no collection-language fallback: if the source is unsure, the item is left untagged and the review form starts with no language selected. You can add or clear a language manually.
 
 ## Release notes
 
