@@ -18,6 +18,7 @@ An Android/Expo scanner for role-playing games and tabletop games that adds item
   - **Tabletop games** — UPC/EAN lookup through GameUPC and Go-UPC, optional BoardGameGeek enrichment, and board game shops.
 - A collection can enable one or several adapters. The ordered list is stored on the device, keyed by Libib collection id.
 - Pre-filled, editable review form with the fields for the winning item type (ISBN for books; UPC/EAN, players, play time and age group for board games).
+- Collection shelves: browse a collection as cover shelves or a compact index, arranged by title, creator, publisher, language, year, item type, tag or recency.
 - Libib manual entry + separate cover upload.
 - Optional API keys for BoardGameGeek and GameUPC, stored in the system secure store.
 - Duplicate and not-found handling, scan locking to avoid repeated requests.

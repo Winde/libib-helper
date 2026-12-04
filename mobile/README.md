@@ -14,6 +14,15 @@ Expo/React Native Android client that scans barcodes and writes items into a Lib
 
 The review step exists to correct bad enrichment (the web is not a catalog). It is not a blank manual form: everything found is filled in before you see it.
 
+## Collection shelves
+
+Tap **Shelf** in the scanner top bar. The app pages through `/app/get-items/` and turns the collection into:
+
+- **Shelves** — cover art grouped into letter, creator, publisher, language, year, type or tag shelves, with a library-style wooden plank under each row.
+- **Index** — a compact, scannable list with small covers, publisher/year and language badges.
+
+The arrange chips regroup the whole collection instantly; covers with no image get a generated cloth-bound cover using the title, creator and item type. Tapping a cover or row opens its card with publisher, language, year, series, identifiers, tags, description and notes. Sorting and grouping happen on-device after the collection is loaded, so dimensions Libib does not expose as sort keys still work.
+
 ## Lookup adapters
 
 Adapters are enabled and ordered **per collection**. Open **Adapters** on a collection or tap **Lookup** in the scanner top bar.
@@ -62,6 +71,26 @@ Cost is controlled inside the RPG pipeline (`src/enrichment.ts`): one direct pro
 
 If the phone cannot connect, allow Node.js through the Windows firewall for private networks, or use `npx.cmd expo start --tunnel`.
 
+## Tests
+
+```bash
+npm test                 # unit + component tests
+npm run test:watch       # rerun while editing
+npm run test:coverage    # coverage report with the configured thresholds
+npm run verify           # typecheck + lint + coverage; what a release runs
+```
+
+The suite covers the pure logic (ISBN/UPC normalization and checksums, tags, adapter
+precedence and quality merging, enrichment/caching, Open Library lookup, storage,
+the updater and the Libib request/response contract) plus integration tests that
+render the real screens and exercise login, collection selection, scanner,
+unknown-barcode review, manual entry, cover upload and expired sessions. Network
+and native modules are mocked at the boundary, so no credentials or device are
+needed.
+
+Coverage thresholds live in `jest.config.js` and are enforced by
+`npm run test:coverage`.
+
 ## Build an installable APK
 
 ```bash
@@ -74,6 +103,20 @@ EAS builds in the cloud and returns an APK link/QR. No local Android SDK is need
 ### From a tag (GitHub Actions)
 
 Push a `vX.Y.Z` tag and the `Android APK` workflow builds `rpg-scanner-vX.Y.Z.apk`, uploads it as an artifact, and attaches it to the GitHub release. The in-app updater uses that release.
+
+The workflow does not run the test suite. Releases are cut locally instead, and
+the release step refuses to create a tag unless `verify` passes:
+
+```bash
+npm run release -- patch    # or minor, major, or an explicit 1.6.0
+git push
+git push origin v1.6.0
+```
+
+`release` requires a clean working tree, runs `npm run verify` (typecheck, lint
+and tests with coverage thresholds), then bumps `package.json`, `expo.version`
+and `expo.android.versionCode`, commits `chore: release X.Y.Z`, and creates the
+tag. A failing check stops it before any commit or tag exists.
 
 ## Auto update
 
@@ -132,6 +175,8 @@ Spanish ISBNs (`978-84`) are looked up directly on `todostuslibros.com` before t
 - `src/enrichment.ts` — RPG ISBN → quality-merged multi-source enrichment
 - `src/adapters/` — per-collection lookup adapters, registry, neutral item type
 - `src/AdapterSettings.tsx` — per-collection adapter order and API keys
+- `src/CollectionScreen.tsx` — cover shelves / index browser for a collection
+- `src/collection.ts` — item normalization, sort dimensions, grouping and stats
 - `src/isbn.ts` — ISBN/UPC normalization and checksums
 - `src/lookup.ts` — Open Library / Google Books helper
 - `src/storage.ts` — SecureStore + AsyncStorage, including adapter config and keys

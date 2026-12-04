@@ -48,6 +48,7 @@ import {
 } from './src/adapters';
 import type { AdapterSettings } from './src/adapters/types';
 import { AdapterSettingsModal } from './src/AdapterSettings';
+import { CollectionScreen } from './src/CollectionScreen';
 import { LANGUAGES, languageLabel, replaceLanguageTag, tagsToText } from './src/tags';
 import { checkForUpdate, checkForUpdateDetailed, downloadAndInstallUpdate, type AppUpdate } from './src/updater';
 import { File, Paths } from 'expo-file-system';
@@ -590,6 +591,7 @@ function ScannerScreen({
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [showNotes, setShowNotes] = useState(false);
+  const [showCollection, setShowCollection] = useState(false);
   const busyRef = useRef(false);
   const lastScanRef = useRef<{ value: string; at: number } | null>(null);
 
@@ -753,6 +755,17 @@ function ScannerScreen({
     [adapterIds, apiKeys, library.id, onLogout, session],
   );
 
+  if (showCollection) {
+    return (
+      <CollectionScreen
+        session={session}
+        library={library}
+        onClose={() => setShowCollection(false)}
+        onLogout={onLogout}
+      />
+    );
+  }
+
   if (review) {
     return (
       <ReviewScreen
@@ -799,6 +812,12 @@ function ScannerScreen({
           onPress={() => void requestPermission()}
           style={{ marginTop: 20 }}
         />
+        <PrimaryButton
+          label="Browse my collection"
+          variant="ghost"
+          onPress={() => setShowCollection(true)}
+          style={{ marginTop: 10 }}
+        />
         <View style={{ flex: 1 }} />
         <ManualEntry onSubmit={(value) => void handleBarcode(value)} disabled={busy} />
       </View>
@@ -820,11 +839,18 @@ function ScannerScreen({
           </Pressable>
         </View>
         <Pressable
+          onPress={() => setShowCollection(true)}
+          style={({ pressed }) => [styles.topAction, styles.shelfAction, pressed && styles.pressed]}
+        >
+          <Text style={styles.shelfActionText}>Shelf</Text>
+        </Pressable>
+        <Pressable
           onPress={() => void checkUpdates()}
           style={styles.topAction}
           disabled={checkingUpdate}
+          accessibilityLabel="Check for updates"
         >
-          <Text style={styles.topActionText}>{checkingUpdate ? 'Checking…' : 'Updates'}</Text>
+          <Text style={styles.topActionIconText}>{checkingUpdate ? '…' : '⟳'}</Text>
         </Pressable>
         <Pressable onPress={onChangeLibrary} style={styles.topAction}>
           <Text style={styles.topActionText}>Collection</Text>
@@ -1733,13 +1759,30 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   topAction: {
-    paddingHorizontal: 8,
+    paddingHorizontal: 6,
     paddingVertical: 6,
   },
   topActionText: {
     color: colors.muted,
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '600',
+  },
+  topActionIconText: {
+    color: colors.muted,
+    fontSize: 17,
+    fontWeight: '700',
+    lineHeight: 18,
+  },
+  shelfAction: {
+    backgroundColor: colors.accent,
+    borderRadius: radius.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  shelfActionText: {
+    color: colors.accentInk,
+    fontSize: 11,
+    fontWeight: '800',
   },
   backText: {
     color: colors.accent,

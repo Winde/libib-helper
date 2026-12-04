@@ -300,6 +300,75 @@ export async function getItems(
   });
 }
 
+export interface ItemPage {
+  items: unknown[];
+  total?: number;
+}
+
+export interface ItemPageProgress {
+  loaded: number;
+  total?: number;
+}
+
+/** The undocumented endpoint has used `items-info`; keep tolerant aliases. */
+export function readItemPage(data: LibibResponse): ItemPage {
+  const items =
+    [data['items-info'], data.items, data['items-info-data']].find(Array.isArray) ?? [];
+  const rawTotal = data.total ?? data['total-items'] ?? data.total_count;
+  const total =
+    typeof rawTotal === 'number'
+      ? rawTotal
+      : typeof rawTotal === 'string' && rawTotal.trim() !== ''
+        ? Number(rawTotal)
+        : undefined;
+
+  return {
+    items,
+    total: Number.isFinite(total) ? total : undefined,
+  };
+}
+
+/**
+ * Reads every page of a collection. The endpoint pages by `offset`; the page
+ * size is whatever Libib chooses, so the loop advances by the number of items
+ * actually returned and stops on a short/empty page or the reported total.
+ */
+export async function getAllItems(
+  session: LibibSession,
+  libraryId: number,
+  onProgress?: (progress: ItemPageProgress) => void,
+  options: { maxItems?: number } = {},
+): Promise<unknown[]> {
+  const maxItems = options.maxItems ?? 5000;
+  const all: unknown[] = [];
+  let total: number | undefined;
+  let previousSignature = '';
+
+  for (let page = 0; page < 200 && all.length < maxItems; page += 1) {
+    const data = await getItems(session, libraryId, all.length);
+    if (data.outcome === 'fail') {
+      throw new LibibError(
+        warningText(data)[0] ?? 'Could not load this collection.',
+        data.outcome,
+        warningText(data),
+      );
+    }
+    const { items, total: reportedTotal } = readItemPage(data);
+    if (reportedTotal !== undefined) total = reportedTotal;
+    if (!items.length) break;
+
+    const signature = JSON.stringify(items[0]).slice(0, 200);
+    if (page > 0 && signature === previousSignature) break;
+    previousSignature = signature;
+
+    all.push(...items);
+    onProgress?.({ loaded: Math.min(all.length, maxItems), total });
+    if (total !== undefined && all.length >= total) break;
+  }
+
+  return all.slice(0, maxItems);
+}
+
 export async function manualEntry(
   session: LibibSession,
   formData: Record<string, unknown>,
