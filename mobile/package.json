@@ -12,6 +12,7 @@
     "expo-haptics": "~58.0.8",
     "expo-image-picker": "~58.0.10",
     "expo-intent-launcher": "~58.0.3",
+    "expo-linear-gradient": "~58.0.4",
     "expo-secure-store": "~58.0.3",
     "expo-status-bar": "~58.0.5",
     "react": "19.3.0",
@@ -19,9 +20,14 @@
     "react-native-safe-area-context": "~5.11.1"
   },
   "devDependencies": {
+    "@testing-library/react-native": "^14.1.1",
+    "@types/jest": "^30.0.0",
     "@types/react": "~19.3.0",
     "eslint": "^9.0.0",
     "eslint-config-expo": "~58.0.4",
+    "jest": "~30.5.2",
+    "jest-expo": "~58.0.16",
+    "test-renderer": "^1.3.2",
     "typescript": "~6.0.3"
   },
   "scripts": {
@@ -33,7 +39,12 @@
     "typecheck": "tsc --noEmit",
     "build:apk": "npx eas-cli build -p android --profile preview",
     "build:aab": "npx eas-cli build -p android --profile production",
-    "lint": "expo lint"
+    "lint": "expo lint",
+    "test": "jest",
+    "test:watch": "jest --watch",
+    "test:coverage": "jest --coverage",
+    "verify": "npm run typecheck && npm run lint && npm run test:coverage",
+    "release": "node scripts/release.mjs"
   },
   "private": true
 }
