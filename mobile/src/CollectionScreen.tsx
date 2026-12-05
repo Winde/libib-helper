@@ -11,12 +11,13 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
-import { getAllItems, LibibError, type LibibLibrary, type LibibSession } from './libib';
+import { getItemPage, LibibError, type LibibLibrary, type LibibSession } from './libib';
 import type { AdapterSettings } from './adapters/types';
 import {
   buildShelves,
   collectionStats,
   normalizeCollectionItems,
+  serverSortKey,
   SORT_OPTIONS,
   type CollectionItem,
   type SortKey,
@@ -72,17 +73,33 @@ export function CollectionScreen({
   const listRef = useRef<FlatList<Row>>(null);
   const [items, setItems] = useState<CollectionItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [progress, setProgress] = useState<{ loaded: number; total?: number }>({
-    loaded: 0,
-  });
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [sort, setSort] = useState<SortKey>('title');
   const [view, setView] = useState<ViewMode>('shelves');
   const [attempt, setAttempt] = useState(0);
   const [selected, setSelected] = useState<CollectionItem | null>(null);
   const [coverItem, setCoverItem] = useState<CollectionItem | null>(null);
   const [boxSizes, setBoxSizes] = useState<BoxSizeMap>({});
+
+  const offsetRef = useRef(0);
+  const hasMoreRef = useRef(true);
+  const loadingMoreRef = useRef(false);
+  const loadMoreErrorRef = useRef<string | null>(null);
+  const generationRef = useRef(0);
+
+  const resetPaging = useCallback(() => {
+    offsetRef.current = 0;
+    hasMoreRef.current = true;
+    loadingMoreRef.current = false;
+    loadMoreErrorRef.current = null;
+    setHasMore(true);
+    setLoadingMore(false);
+    setLoadMoreError(null);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -98,22 +115,39 @@ export function CollectionScreen({
 
   useEffect(() => {
     let active = true;
+    const generation = generationRef.current + 1;
+    generationRef.current = generation;
+    offsetRef.current = 0;
+    hasMoreRef.current = true;
+    loadingMoreRef.current = false;
 
-    getAllItems(session, library.id, (next) => {
-      if (active) setProgress(next);
-    })
-      .then((raw) => {
-        if (!active) return;
-        setItems(normalizeCollectionItems(raw));
+    getItemPage(session, library.id, 0, serverSortKey(sort))
+      .then((page) => {
+        if (!active || generation !== generationRef.current) return;
+        setItems(normalizeCollectionItems(page.items));
+        const nextOffset =
+          page.nextOffset !== undefined && page.nextOffset > 0
+            ? page.nextOffset
+            : page.items.length;
+        offsetRef.current = nextOffset;
+        const done =
+          page.items.length === 0 ||
+          nextOffset <= 0 ||
+          (page.limit !== undefined && page.limit > 0 && page.items.length < page.limit);
+        hasMoreRef.current = !done;
+        setHasMore(!done);
         setLoading(false);
         setRefreshing(false);
       })
       .catch((nextError) => {
-        if (!active) return;
+        if (!active || generation !== generationRef.current) return;
         if (nextError instanceof LibibError && nextError.outcome === 'logout') {
           onLogout();
           return;
         }
+        setItems([]);
+        hasMoreRef.current = false;
+        setHasMore(false);
         setError(nextError instanceof Error ? nextError.message : 'Could not load this collection.');
         setLoading(false);
         setRefreshing(false);
@@ -122,7 +156,59 @@ export function CollectionScreen({
     return () => {
       active = false;
     };
-  }, [attempt, library.id, onLogout, session]);
+  }, [attempt, library.id, onLogout, session, sort]);
+
+  const loadMore = useCallback(() => {
+    if (loading || loadingMoreRef.current || !hasMoreRef.current || loadMoreErrorRef.current) {
+      return;
+    }
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    setLoadMoreError(null);
+
+    const generation = generationRef.current;
+    const offset = offsetRef.current;
+
+    getItemPage(session, library.id, offset, serverSortKey(sort))
+      .then((page) => {
+        if (generation !== generationRef.current) return;
+        const nextItems = normalizeCollectionItems(page.items);
+        setItems((current) => {
+          if (!nextItems.length) return current;
+          const seen = new Set(current.map((item) => item.id));
+          const fresh = nextItems.filter((item) => !seen.has(item.id));
+          return fresh.length ? [...current, ...fresh] : current;
+        });
+        const nextOffset =
+          page.nextOffset !== undefined && page.nextOffset > offset
+            ? page.nextOffset
+            : offset + page.items.length;
+        offsetRef.current = nextOffset;
+        const done =
+          page.items.length === 0 ||
+          nextOffset <= offset ||
+          (page.limit !== undefined && page.limit > 0 && page.items.length < page.limit);
+        hasMoreRef.current = !done;
+        setHasMore(!done);
+      })
+      .catch((nextError) => {
+        if (generation !== generationRef.current) return;
+        if (nextError instanceof LibibError && nextError.outcome === 'logout') {
+          onLogout();
+          return;
+        }
+        const message =
+          nextError instanceof Error ? nextError.message : 'Could not load more items.';
+        loadMoreErrorRef.current = message;
+        setLoadMoreError(message);
+      })
+      .finally(() => {
+        if (generation === generationRef.current) {
+          loadingMoreRef.current = false;
+          setLoadingMore(false);
+        }
+      });
+  }, [library.id, loading, onLogout, session, sort]);
 
   const sizedItems = useMemo(
     () =>
@@ -137,7 +223,10 @@ export function CollectionScreen({
     () => shelfKindForItems(items, shelfKindForTitle(library.title)),
     [items, library.title],
   );
-  const rawGroups = useMemo(() => buildShelves(sizedItems, sort), [sizedItems, sort]);
+  const rawGroups = useMemo(
+    () => buildShelves(sizedItems, sort, { preserveOrder: true }),
+    [sizedItems, sort],
+  );
   const groups = useMemo(() => {
     if (shelfKind !== 'games' || sort !== 'title') return rawGroups;
     // A crate wall reads as one continuous A–Z run; splitting it into A–C,
@@ -192,6 +281,9 @@ export function CollectionScreen({
   const chooseSort = (next: SortKey) => {
     if (next === sort) return;
     void Haptics.selectionAsync().catch(() => {});
+    resetPaging();
+    setLoading(true);
+    setError(null);
     setSort(next);
     listRef.current?.scrollToOffset({ offset: 0, animated: false });
   };
@@ -218,26 +310,41 @@ export function CollectionScreen({
   }, []);
 
   const refresh = useCallback(() => {
+    resetPaging();
     setRefreshing(true);
     setError(null);
     setAttempt((value) => value + 1);
-  }, []);
+  }, [resetPaging]);
 
   const retry = useCallback(() => {
+    resetPaging();
     setLoading(true);
     setError(null);
     setAttempt((value) => value + 1);
-  }, []);
+  }, [resetPaging]);
+
+  const retryLoadMore = useCallback(() => {
+    loadMoreErrorRef.current = null;
+    setLoadMoreError(null);
+    loadMore();
+  }, [loadMore]);
+
+  const loadedSummary =
+    library.unique_count > 0
+      ? `Showing ${items.length} of ${library.unique_count} items`
+      : `Showing ${items.length} ${items.length === 1 ? 'item' : 'items'}`;
 
   const listIntro = (
     <View style={styles.listIntro}>
       <View style={styles.introRule} />
       <Text style={styles.shelfHint}>
-        {view === 'shelves'
-          ? `Sorted into ${plural(groups.length, 'shelf', 'shelves')}. Tap a ${
-              isGameShelf ? 'box' : 'cover'
-            } to open the card.`
-          : `Every item in one index. Tap a row to open the card.`}
+        {hasMore
+          ? `${loadedSummary} · scroll for more.`
+          : view === 'shelves'
+            ? `Sorted into ${plural(groups.length, 'shelf', 'shelves')}. Tap a ${
+                isGameShelf ? 'box' : 'cover'
+              } to open the card.`
+            : `Every item in one index. Tap a row to open the card.`}
       </Text>
       <View style={styles.introRule} />
     </View>
@@ -295,11 +402,7 @@ export function CollectionScreen({
           <Text style={styles.loadingTitle}>
             {isGameShelf ? 'Unboxing the collection…' : 'Opening the stacks…'}
           </Text>
-          <Text style={styles.loadingMeta}>
-            {progress.loaded
-              ? `Read ${progress.loaded}${progress.total ? ` of ${progress.total}` : ''} items`
-              : 'Asking Libib for your collection'}
-          </Text>
+          <Text style={styles.loadingMeta}>Asking Libib for the first shelf</Text>
         </View>
       </View>
     );
@@ -311,7 +414,7 @@ export function CollectionScreen({
       <View style={{ paddingTop: insets.top + 8 }}>
         <TopBar
           library={library}
-          count={stats.items || library.unique_count}
+          count={library.unique_count || stats.items}
           kind={shelfKind}
           onClose={onClose}
         />
@@ -326,9 +429,12 @@ export function CollectionScreen({
 
       <FlatList
         ref={listRef}
+        testID="collection-list"
         data={rows}
         keyExtractor={(row) => row.key}
         renderItem={renderRow}
+        onEndReached={loadMore}
+        onEndReachedThreshold={0.6}
         ListHeaderComponent={listIntro}
         ListEmptyComponent={
           error ? (
@@ -339,7 +445,18 @@ export function CollectionScreen({
         }
         ListFooterComponent={
           items.length ? (
-            <CatalogFooter stats={stats} kind={shelfKind} bottomInset={insets.bottom} />
+            hasMore || loadingMore || loadMoreError ? (
+              <LoadMoreFooter
+                loading={loadingMore}
+                error={loadMoreError}
+                loaded={items.length}
+                total={library.unique_count}
+                bottomInset={insets.bottom}
+                onRetry={retryLoadMore}
+              />
+            ) : (
+              <CatalogFooter stats={stats} kind={shelfKind} bottomInset={insets.bottom} />
+            )
           ) : (
             <View style={{ height: insets.bottom + 30 }} />
           )
@@ -442,7 +559,6 @@ function Controls({
   const options = SORT_OPTIONS.map((option) => {
     if (kind !== 'games') return option;
     if (option.key === 'creator') return { ...option, label: 'Designer', hint: 'Game designer' };
-    if (option.key === 'publisher') return { ...option, hint: 'Studio' };
     return option;
   });
   const selected = options.find((option) => option.key === sort);
@@ -511,6 +627,45 @@ function ErrorState({ message, onRetry }: { message: string; onRetry: () => void
       >
         <Text style={styles.emptyButtonText}>Try again</Text>
       </Pressable>
+    </View>
+  );
+}
+
+function LoadMoreFooter({
+  loading,
+  error,
+  loaded,
+  total,
+  bottomInset,
+  onRetry,
+}: {
+  loading: boolean;
+  error: string | null;
+  loaded: number;
+  total: number;
+  bottomInset: number;
+  onRetry: () => void;
+}) {
+  return (
+    <View style={[styles.loadMore, { paddingBottom: bottomInset + 24 }]}>
+      {error ? (
+        <>
+          <Text style={styles.errorBody}>{error}</Text>
+          <Pressable
+            onPress={onRetry}
+            style={({ pressed }) => [styles.emptyButton, pressed && styles.pressed]}
+          >
+            <Text style={styles.emptyButtonText}>Try again</Text>
+          </Pressable>
+        </>
+      ) : (
+        <>
+          {loading ? <ActivityIndicator color={room.brass} /> : null}
+          <Text style={styles.loadMoreText}>
+            {total > 0 ? `${loaded} of ${total} loaded` : `${loaded} loaded`}
+          </Text>
+        </>
+      )}
     </View>
   );
 }

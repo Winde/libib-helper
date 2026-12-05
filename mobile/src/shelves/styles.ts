@@ -936,6 +936,17 @@ export const styles = StyleSheet.create({
     letterSpacing: 0.9,
     textTransform: 'uppercase',
   },
+  loadMore: {
+    alignItems: 'center',
+    paddingHorizontal: PAGE_PADDING + 10,
+    paddingTop: 24,
+    gap: 10,
+  },
+  loadMoreText: {
+    color: room.paperMuted,
+    fontSize: 12,
+    textAlign: 'center',
+  },
   catalogFooterWrap: {
     paddingHorizontal: PAGE_PADDING + 10,
     paddingTop: 30,

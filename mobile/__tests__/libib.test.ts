@@ -4,6 +4,7 @@ import {
   createLibrary,
   createManualEntry,
   getAllItems,
+  getItemPage,
   getItems,
   getLibraries,
   login,
@@ -352,35 +353,117 @@ describe('postMultipart endpoints', () => {
     expect(fieldsOf(requests[0]).item_type).toBe('book');
   });
 
-  it('pages items with the title sort order', async () => {
-    await getItems(session, 9, 20);
+  it('pages items with the server sort key as a plain value', async () => {
+    await getItems(session, 9, 20, 'added');
 
     expect(requests[0].url).toBe(`${BASE}/app/get-items/`);
     const fields = fieldsOf(requests[0]);
     expect(fields.library_id).toBe('9');
     expect(fields.offset).toBe('20');
-    expect(JSON.parse(fields.order_by)).toEqual({ 0: 'title_sort_key' });
+    expect(fields.order_by).toBe('added');
   });
 
-  it('loads every page of a collection and reports progress', async () => {
+  it('reads one item page with its cursor', async () => {
+    respond = () =>
+      json({
+        total: 50,
+        limit: 50,
+        offset: 50,
+        'items-info': [{ id: 1, title: 'A' }],
+      });
+
+    const page = await getItemPage(session, 9, 0, 'publish_date');
+
+    expect(page.items).toHaveLength(1);
+    expect(page.nextOffset).toBe(50);
+    expect(page.limit).toBe(50);
+    expect(fieldsOf(requests[0]).order_by).toBe('publish_date');
+  });
+
+  it('keeps paging when total is the page size, not the collection size', async () => {
     respond = (request) => {
-      const offset = fieldsOf(request).offset;
+      const offset = Number(fieldsOf(request).offset);
+      const page =
+        offset === 0
+          ? [{ id: 1, title: 'A' }, { id: 2, title: 'B' }]
+          : offset === 2
+            ? [{ id: 3, title: 'C' }, { id: 4, title: 'D' }]
+            : [];
       return json({
-        total: 3,
-        'items-info':
-          offset === '0'
-            ? [{ id: 1, title: 'A' }, { id: 2, title: 'B' }]
-            : [{ id: 3, title: 'C' }],
+        total: page.length,
+        limit: 2,
+        offset: offset + 2,
+        'items-info': page,
       });
     };
     const progress: { loaded: number; total?: number }[] = [];
 
-    const items = await getAllItems(session, 9, (next) => progress.push(next));
+    const items = await getAllItems(session, 9, (next) => progress.push(next), {
+      expectedTotal: 4,
+    });
+
+    expect(items).toHaveLength(4);
+    expect(requests.map((request) => fieldsOf(request).offset)).toEqual(['0', '2', '4']);
+    expect(progress.at(-1)).toEqual({ loaded: 4, total: 4 });
+  });
+
+  it('stops on a short page instead of asking for an empty one', async () => {
+    respond = (request) => {
+      const offset = Number(fieldsOf(request).offset);
+      const page =
+        offset === 0
+          ? [{ id: 1, title: 'A' }, { id: 2, title: 'B' }]
+          : offset === 2
+            ? [{ id: 3, title: 'C' }]
+            : [];
+      return json({
+        total: page.length,
+        limit: 2,
+        offset: offset + 2,
+        'items-info': page,
+      });
+    };
+
+    const items = await getAllItems(session, 9);
 
     expect(items).toHaveLength(3);
-    expect(requests).toHaveLength(2);
-    expect(fieldsOf(requests[1]).offset).toBe('2');
-    expect(progress.at(-1)).toEqual({ loaded: 3, total: 3 });
+    expect(requests.map((request) => fieldsOf(request).offset)).toEqual(['0', '2']);
+  });
+
+  it('advances by the returned cursor when the server skips offsets', async () => {
+    respond = (request) => {
+      const offset = fieldsOf(request).offset;
+      return json({
+        total: 1,
+        limit: 1,
+        offset: offset === '0' ? '50' : '120',
+        'items-info':
+          offset === '0'
+            ? [{ id: 1, title: 'A' }]
+            : offset === '50'
+              ? [{ id: 51, title: 'B' }]
+              : [],
+      });
+    };
+
+    const items = await getAllItems(session, 9);
+
+    expect(items).toHaveLength(2);
+    expect(requests.map((request) => fieldsOf(request).offset)).toEqual(['0', '50', '120']);
+  });
+
+  it('stops when the server repeats a page instead of looping', async () => {
+    respond = () =>
+      json({
+        total: 50,
+        offset: 50,
+        'items-info': [{ id: 1, title: 'A' }],
+      });
+
+    const items = await getAllItems(session, 9);
+
+    expect(items).toHaveLength(1);
+    expect(requests.map((request) => fieldsOf(request).offset)).toEqual(['0', '50']);
   });
 
   it('surfaces a failed item page instead of showing an empty shelf', async () => {

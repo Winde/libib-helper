@@ -3,6 +3,7 @@ import {
   collectionStats,
   normalizeCollectionItems,
   primaryCreator,
+  serverSortKey,
   titleSortKey,
 } from '../src/collection';
 
@@ -135,40 +136,63 @@ describe('grouping and sorting', () => {
     expect(shelves[2].items[0].title).toBe('The Hobbit');
   });
 
-  it('groups by publisher and puts unknown publishers last', () => {
-    const shelves = buildShelves(items, 'publisher');
+  it('groups by creator', () => {
+    const shelves = buildShelves(items, 'creator');
     expect(shelves.map((shelf) => shelf.title)).toEqual([
-      'Allen & Unwin',
-      'Kosmos',
-      'Unknown publisher',
+      'Frank Herbert',
+      'J.R.R. Tolkien',
+      'Klaus Teuber',
     ]);
   });
 
-  it('groups by language with readable labels', () => {
-    const shelves = buildShelves(items, 'language');
-    expect(shelves.map((shelf) => shelf.title)).toEqual([
-      'English',
-      'German',
-      'Unknown language',
-    ]);
-  });
-
-  it('groups by year newest first', () => {
+  it('groups by year newest first when it has the whole collection', () => {
     const shelves = buildShelves(items, 'year');
     expect(shelves.map((shelf) => shelf.title)).toEqual(['1995', '1965', '1937']);
   });
 
-  it('files an item under every tag, with untagged items last', () => {
-    const [untagged] = normalizeCollectionItems([{ id: 4, title: 'Loose Leaf' }]);
-    const shelves = buildShelves([...items, untagged], 'tag');
-    const classic = shelves.find((shelf) => shelf.title === 'classic');
-    expect(classic?.items.map((item) => item.title)).toEqual(['Dune', 'The Hobbit']);
-    expect(shelves.at(-1)?.title).toBe('Untagged');
+  it('keeps the server order when lazy loading', () => {
+    const byYear = normalizeCollectionItems([
+      { id: 1, title: 'The Hobbit', year: '1937', creators: 'J.R.R. Tolkien' },
+      { id: 2, title: 'Dune', year: '1965', creators: 'Frank Herbert' },
+      { id: 3, title: 'Catan', year: '1995', creators: 'Klaus Teuber' },
+    ]);
+    expect(
+      buildShelves(byYear, 'year', { preserveOrder: true }).map((shelf) => shelf.title),
+    ).toEqual(['1937', '1965', '1995']);
+
+    const byTitle = normalizeCollectionItems([
+      { id: 3, title: 'Catan' },
+      { id: 2, title: 'Dune' },
+      { id: 1, title: 'The Hobbit' },
+    ]);
+    expect(
+      buildShelves(byTitle, 'title', { preserveOrder: true }).map((shelf) => shelf.title),
+    ).toEqual(['A–C', 'D–F', 'G–I']);
+
+    const byCreator = normalizeCollectionItems([
+      { id: 1, title: 'The Hobbit', creators: 'J.R.R. Tolkien' },
+      { id: 2, title: 'Dune', creators: 'Frank Herbert' },
+      { id: 3, title: 'Catan', creators: 'Klaus Teuber' },
+    ]);
+    expect(
+      buildShelves(byCreator, 'creator', { preserveOrder: true }).map((shelf) => shelf.title),
+    ).toEqual(['J.R.R. Tolkien', 'Frank Herbert', 'Klaus Teuber']);
   });
 
-  it('groups by item type', () => {
-    const shelves = buildShelves(items, 'type');
-    expect(shelves.map((shelf) => shelf.title)).toEqual(['Books', 'Games']);
+  it('does not re-sort the recent shelf', () => {
+    const ordered = normalizeCollectionItems([
+      { id: 3, title: 'Newest', created_at: '2020-01-01' },
+      { id: 1, title: 'Oldest', created_at: '2010-01-01' },
+    ]);
+    const shelves = buildShelves(ordered, 'recent', { preserveOrder: true });
+    expect(shelves[0].items.map((item) => item.title)).toEqual(['Newest', 'Oldest']);
+  });
+
+  it('maps each UI sort to the server key', () => {
+    expect(serverSortKey('title')).toBe('title_sort_key');
+    expect(serverSortKey('creator')).toBe('creators_sort_key');
+    expect(serverSortKey('recent')).toBe('added');
+    expect(serverSortKey('year')).toBe('publish_date');
   });
 });
 

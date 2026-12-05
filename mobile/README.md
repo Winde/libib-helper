@@ -16,12 +16,12 @@ The review step exists to correct bad enrichment (the web is not a catalog). It 
 
 ## Collection shelves
 
-Tap **Shelf** in the scanner top bar. The app pages through `/app/get-items/` and turns the collection into:
+Tap **Shelf** in the scanner top bar. The app reads `/app/get-items/` one 50-item page at a time and appends the next page as you scroll, so opening a shelf costs one request instead of the whole collection.
 
-- **Shelves** — cover art grouped into letter, creator, publisher, language, year, type or tag shelves, with a library-style wooden plank under each row.
+- **Shelves** — cover art grouped into letter, creator, published-year or recently-added shelves, with a library-style wooden plank under each row.
 - **Index** — a compact, scannable list with small covers, publisher/year and language badges.
 
-The arrange chips regroup the whole collection instantly; covers with no image get a generated cloth-bound cover using the title, creator and item type. Tapping a cover or row opens its card with publisher, language, year, series, identifiers, tags, description and notes. Tap the cover on that card to open the cover chooser: it asks the collection's adapters for every image they can find, previews each with the same auto-crop, and accepts an image from the photo library or the camera before uploading it back to Libib. Sorting and grouping happen on-device after the collection is loaded, so dimensions Libib does not expose as sort keys still work.
+Because pages arrive in the order Libib returns them, the arrange chips ask the server for a new first page instead of regrouping locally. Only the server-supported keys are offered: **Title**, **Creator**, **Published** (oldest first) and **Recent** (newest first). Local-only dimensions such as publisher, language, type and tag would produce incomplete shelves while paging, so they are not offered. The shelf shows how many of the collection's items are loaded. Covers with no image get a generated cloth-bound cover using the title, creator and item type. Tapping a cover or row opens its card with publisher, language, year, series, identifiers, tags, description and notes. Tap the cover on that card to open the cover chooser: it asks the collection's adapters for every image they can find, previews each with the same auto-crop, and accepts an image from the photo library or the camera before uploading it back to Libib.
 
 ## Lookup adapters
 

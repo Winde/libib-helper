@@ -771,6 +771,7 @@ function ScannerScreen({
   if (showCollection) {
     return (
       <CollectionScreen
+        key={library.id}
         session={session}
         library={library}
         adapterIds={adapterIds}

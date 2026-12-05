@@ -18,7 +18,7 @@ jest.mock('../src/libib', () => {
   const actual = jest.requireActual('../src/libib');
   return {
     ...actual,
-    getAllItems: jest.fn(),
+    getItemPage: jest.fn(),
   };
 });
 
@@ -36,9 +36,28 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-
 import * as Haptics from 'expo-haptics';
 import { CollectionScreen } from '../src/CollectionScreen';
 import { clearBoxSizeCache, rememberBoxSize } from '../src/boxSizes';
-import { getAllItems, LibibError, type LibibLibrary, type LibibSession } from '../src/libib';
+import {
+  getItemPage,
+  LibibError,
+  type ItemPage,
+  type LibibLibrary,
+  type LibibSession,
+} from '../src/libib';
 
-const mockGetAllItems = jest.mocked(getAllItems);
+const mockGetItemPage = jest.mocked(getItemPage);
+
+function page(
+  items: unknown[],
+  options: { nextOffset?: number; limit?: number } = {},
+): ItemPage {
+  const limit = options.limit ?? 50;
+  return {
+    items,
+    pageTotal: items.length,
+    limit,
+    nextOffset: options.nextOffset ?? items.length,
+  };
+}
 const selectionAsync = jest.mocked(Haptics.selectionAsync);
 
 const session: LibibSession = {
@@ -102,66 +121,101 @@ beforeEach(async () => {
   jest.clearAllMocks();
   await AsyncStorage.clear();
   clearBoxSizeCache();
-  mockGetAllItems.mockReset();
-  mockGetAllItems.mockResolvedValue(rawItems);
+  mockGetItemPage.mockReset();
+  mockGetItemPage.mockResolvedValue(page(rawItems));
 });
 
 describe('CollectionScreen loading and shelves', () => {
-  it('shows progress while the collection loads', async () => {
-    let resolveLoad: (value: unknown[]) => void = () => {};
-    mockGetAllItems.mockImplementation((_session, _libraryId, onProgress) => {
-      onProgress?.({ loaded: 10, total: 20 });
-      return new Promise((resolve) => {
-        resolveLoad = resolve;
-      });
-    });
+  it('shows the loading screen until the first page arrives', async () => {
+    let resolveLoad: (value: ItemPage) => void = () => {};
+    mockGetItemPage.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveLoad = resolve;
+        }),
+    );
 
     await renderScreen();
 
     expect(screen.getByText('Opening the stacks…')).toBeTruthy();
-    expect(screen.getByText('Read 10 of 20 items')).toBeTruthy();
+    expect(screen.getByText('Asking Libib for the first shelf')).toBeTruthy();
 
     await act(async () => {
-      resolveLoad([]);
+      resolveLoad(page([]));
     });
 
     expect(await screen.findByText('This shelf is waiting')).toBeTruthy();
   });
 
-  it('shows the loading count when the total is unknown', async () => {
-    let resolveLoad: (value: unknown[]) => void = () => {};
-    mockGetAllItems.mockImplementation((_session, _libraryId, onProgress) => {
-      onProgress?.({ loaded: 4 });
-      return new Promise((resolve) => {
-        resolveLoad = resolve;
-      });
+  it('loads the first page, then the next page only when scrolled', async () => {
+    mockGetItemPage.mockImplementation((_session, _libraryId, offset) => {
+      if (offset === 0) {
+        return Promise.resolve(
+          page(
+            [
+              { id: '1', title: 'Alpha' },
+              { id: '2', title: 'Beta' },
+            ],
+            { limit: 2, nextOffset: 2 },
+          ),
+        );
+      }
+      if (offset === 2) {
+        return Promise.resolve(
+          page(
+            [
+              { id: '3', title: 'Gamma' },
+              { id: '4', title: 'Delta' },
+            ],
+            { limit: 2, nextOffset: 4 },
+          ),
+        );
+      }
+      return Promise.resolve(page([]));
     });
 
     await renderScreen();
-    expect(screen.getByText('Read 4 items')).toBeTruthy();
 
-    await act(async () => resolveLoad([]));
+    expect(await screen.findByText('Showing 2 of 12 items · scroll for more.')).toBeTruthy();
+    expect(mockGetItemPage).toHaveBeenCalledTimes(1);
+    expect(mockGetItemPage).toHaveBeenLastCalledWith(session, 9, 0, 'title_sort_key');
+
+    await act(async () => {
+      screen.getByTestId('collection-list').props.onEndReached();
+    });
+
+    expect((await screen.findAllByText('Gamma')).length).toBeGreaterThan(0);
+    expect(mockGetItemPage).toHaveBeenCalledTimes(2);
+    expect(mockGetItemPage).toHaveBeenLastCalledWith(session, 9, 2, 'title_sort_key');
+    expect(screen.getByText('4 of 12 loaded')).toBeTruthy();
+
+    await act(async () => {
+      screen.getByTestId('collection-list').props.onEndReached();
+    });
+
+    expect(await screen.findByText('CATALOGUE')).toBeTruthy();
+    expect(mockGetItemPage).toHaveBeenCalledTimes(3);
+    expect(mockGetItemPage).toHaveBeenLastCalledWith(session, 9, 4, 'title_sort_key');
   });
 
   it('renders the library, stats and shelf groups', async () => {
     await renderScreen();
 
-    expect(await screen.findByText('YOUR LIBRARY')).toBeTruthy();
+    expect(await screen.findByText('A–C')).toBeTruthy();
     expect(screen.getAllByText('RPG Test').length).toBeGreaterThan(0);
     expect(screen.getByText('Volumes')).toBeTruthy();
     expect(screen.getAllByText('Publisher').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Language').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('Tags').length).toBeGreaterThan(0);
-    expect(screen.getByText('A–C')).toBeTruthy();
+    expect(screen.getAllByText('Tag').length).toBeGreaterThan(0);
     expect(screen.getAllByText('2').length).toBeGreaterThan(0);
     expect(screen.getByText('Sorted into 1 shelf. Tap a cover to open the card.')).toBeTruthy();
     expect(screen.getAllByText('Alpha').length).toBeGreaterThan(0);
     expect(screen.getAllByText('The Beta').length).toBeGreaterThan(0);
   });
 
-  it('regroups when the sort changes, once per change', async () => {
+  it('asks the server for a new sort and regroups once per change', async () => {
     await renderScreen();
-    await screen.findByText('YOUR LIBRARY');
+    await screen.findByText('A–C');
 
     await fireEvent.press(screen.getByText('Creator'));
 
@@ -169,14 +223,16 @@ describe('CollectionScreen loading and shelves', () => {
     expect((await screen.findAllByText('An Author')).length).toBeGreaterThan(0);
     expect(screen.getAllByText('Other Author').length).toBeGreaterThan(0);
     expect(screen.getByText('Sorted into 2 shelves. Tap a cover to open the card.')).toBeTruthy();
+    expect(mockGetItemPage).toHaveBeenLastCalledWith(session, 9, 0, 'creators_sort_key');
 
     await fireEvent.press(screen.getByText('Creator'));
     expect(selectionAsync).toHaveBeenCalledTimes(1);
+    expect(mockGetItemPage).toHaveBeenCalledTimes(2);
   });
 
   it('switches between shelves and the index', async () => {
     await renderScreen();
-    await screen.findByText('YOUR LIBRARY');
+    await screen.findByText('A–C');
 
     await fireEvent.press(screen.getByText('Index'));
 
@@ -192,7 +248,7 @@ describe('CollectionScreen loading and shelves', () => {
 
   it('opens an item card from the index and closes it', async () => {
     await renderScreen();
-    await screen.findByText('YOUR LIBRARY');
+    await screen.findByText('A–C');
     await fireEvent.press(screen.getByText('Index'));
 
     await fireEvent.press(screen.getAllByText('Alpha')[0]);
@@ -212,7 +268,7 @@ describe('CollectionScreen loading and shelves', () => {
 
   it('opens the cover picker from the item image', async () => {
     await renderScreen();
-    await screen.findByText('YOUR LIBRARY');
+    await screen.findByText('A–C');
     await fireEvent.press(screen.getByText('Index'));
     await fireEvent.press(screen.getAllByText('Alpha')[0]);
 
@@ -231,7 +287,7 @@ describe('CollectionScreen loading and shelves', () => {
 
   it('shows a game card without optional facts', async () => {
     await renderScreen();
-    await screen.findByText('YOUR LIBRARY');
+    await screen.findByText('A–C');
     await fireEvent.press(screen.getByText('Index'));
 
     await fireEvent.press(screen.getAllByText('The Beta')[0]);
@@ -245,7 +301,7 @@ describe('CollectionScreen loading and shelves', () => {
 
   it('closes from the top bar', async () => {
     const { onClose } = await renderScreen();
-    await screen.findByText('YOUR LIBRARY');
+    await screen.findByText('A–C');
 
     await fireEvent.press(screen.getByText('Scanner'));
 
@@ -285,13 +341,13 @@ describe('CollectionScreen board game identity', () => {
   ];
 
   beforeEach(() => {
-    mockGetAllItems.mockResolvedValue(gameItems);
+    mockGetItemPage.mockResolvedValue(page(gameItems));
   });
 
   it('dresses the shelf as a games room', async () => {
     await renderScreen({ library: gameLibrary });
 
-    expect(await screen.findByText('YOUR GAME SHELF')).toBeTruthy();
+    expect(await screen.findByText('A–Z')).toBeTruthy();
     expect(screen.getByText('Designer')).toBeTruthy();
     expect(screen.getByText('GAME CATALOGUE')).toBeTruthy();
     expect(screen.getByText('Worlds in boxes, waiting for the table.')).toBeTruthy();
@@ -310,7 +366,7 @@ describe('CollectionScreen board game identity', () => {
       updatedAt: Date.now(),
     });
     await renderScreen({ library: gameLibrary });
-    await screen.findByText('YOUR GAME SHELF');
+    await screen.findByText('A–Z');
 
     await fireEvent.press(screen.getAllByText('Brass')[0]);
 
@@ -329,7 +385,7 @@ describe('CollectionScreen board game identity', () => {
 
 describe('CollectionScreen empty, error and session states', () => {
   it('shows the empty shelf state and closes', async () => {
-    mockGetAllItems.mockResolvedValue([]);
+    mockGetItemPage.mockResolvedValue(page([]));
     const { onClose } = await renderScreen();
 
     expect(await screen.findByText('This shelf is waiting')).toBeTruthy();
@@ -339,7 +395,9 @@ describe('CollectionScreen empty, error and session states', () => {
   });
 
   it('shows an error and retries the load', async () => {
-    mockGetAllItems.mockRejectedValueOnce(new Error('Libib is down.')).mockResolvedValueOnce(rawItems);
+    mockGetItemPage
+      .mockRejectedValueOnce(new Error('Libib is down.'))
+      .mockResolvedValueOnce(page(rawItems));
 
     await renderScreen();
 
@@ -348,20 +406,42 @@ describe('CollectionScreen empty, error and session states', () => {
 
     await fireEvent.press(screen.getByText('Try again'));
 
-    expect(await screen.findByText('YOUR LIBRARY')).toBeTruthy();
-    expect(mockGetAllItems).toHaveBeenCalledTimes(2);
+    expect(await screen.findByText('A–C')).toBeTruthy();
+    expect(mockGetItemPage).toHaveBeenCalledTimes(2);
   });
 
   it('uses a fallback message for a non-Error failure', async () => {
-    mockGetAllItems.mockRejectedValueOnce('nope').mockResolvedValueOnce([]);
+    mockGetItemPage.mockRejectedValueOnce('nope').mockResolvedValueOnce(page([]));
 
     await renderScreen();
 
     expect(await screen.findByText('Could not load this collection.')).toBeTruthy();
   });
 
+  it('shows a load-more error with a retry that keeps the first page', async () => {
+    mockGetItemPage
+      .mockResolvedValueOnce(page([{ id: '1', title: 'Alpha' }], { limit: 1, nextOffset: 1 }))
+      .mockRejectedValueOnce(new Error('The next page failed.'))
+      .mockResolvedValueOnce(page([{ id: '2', title: 'Beta' }], { limit: 1, nextOffset: 2 }));
+
+    await renderScreen();
+    expect(await screen.findByText('Showing 1 of 12 items · scroll for more.')).toBeTruthy();
+
+    await act(async () => {
+      screen.getByTestId('collection-list').props.onEndReached();
+    });
+
+    expect(await screen.findByText('The next page failed.')).toBeTruthy();
+    expect(screen.getAllByText('Alpha').length).toBeGreaterThan(0);
+
+    await fireEvent.press(screen.getByText('Try again'));
+
+    expect((await screen.findAllByText('Beta')).length).toBeGreaterThan(0);
+    expect(mockGetItemPage).toHaveBeenCalledTimes(3);
+  });
+
   it('logs out when Libib expires the session', async () => {
-    mockGetAllItems.mockRejectedValue(new LibibError('expired', 'logout'));
+    mockGetItemPage.mockRejectedValue(new LibibError('expired', 'logout'));
     const { onLogout } = await renderScreen();
 
     await waitFor(() => expect(onLogout).toHaveBeenCalled());

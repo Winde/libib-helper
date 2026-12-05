@@ -1,5 +1,6 @@
 import { LANGUAGES, languageLabel, normalizeTags } from './tags';
 import type { BoxSize } from './boxSizes';
+import type { LibibItemSort } from './libib';
 
 /** A Libib item reduced to the fields the collection views can sort and group by. */
 export interface CollectionItem {
@@ -41,18 +42,28 @@ export interface ShelfGroup {
   items: CollectionItem[];
 }
 
+/**
+ * Sorting is delegated to Libib so the shelf can page in order. Only these
+ * keys are supported by the item endpoint; local-only dimensions (publisher,
+ * language, type, tag) cannot be paged coherently and are deliberately absent.
+ */
 export const SORT_OPTIONS = [
-  { key: 'title', label: 'Title', hint: 'A–Z' },
-  { key: 'creator', label: 'Creator', hint: 'Author / designer' },
-  { key: 'publisher', label: 'Publisher', hint: 'Imprint' },
-  { key: 'language', label: 'Language', hint: 'Edition' },
-  { key: 'year', label: 'Year', hint: 'Newest first' },
-  { key: 'type', label: 'Type', hint: 'Books / games' },
-  { key: 'tag', label: 'Tags', hint: 'Every tag' },
-  { key: 'recent', label: 'Recent', hint: 'Latest first' },
+  { key: 'title', label: 'Title', hint: 'A–Z', serverKey: 'title_sort_key' },
+  {
+    key: 'creator',
+    label: 'Creator',
+    hint: 'Author / designer',
+    serverKey: 'creators_sort_key',
+  },
+  { key: 'recent', label: 'Recent', hint: 'Latest first', serverKey: 'added' },
+  { key: 'year', label: 'Published', hint: 'Oldest first', serverKey: 'publish_date' },
 ] as const;
 
 export type SortKey = (typeof SORT_OPTIONS)[number]['key'];
+
+export function serverSortKey(sort: SortKey): LibibItemSort {
+  return SORT_OPTIONS.find((option) => option.key === sort)?.serverKey ?? 'title_sort_key';
+}
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -467,11 +478,46 @@ function groupedBy(
   });
 }
 
-export function buildShelves(items: CollectionItem[], sort: SortKey): ShelfGroup[] {
+/** Groups items as they arrive without reordering them or their shelves. */
+function groupedInOrder(
+  items: CollectionItem[],
+  valueOf: (item: CollectionItem) => string[],
+  unknownLabel: string,
+): ShelfGroup[] {
+  const groups = new Map<string, ShelfGroup>();
+
+  for (const item of items) {
+    const values = valueOf(item).map((value) => value.trim()).filter(Boolean);
+    const labels = values.length ? Array.from(new Set(values)) : [unknownLabel];
+    for (const label of labels) {
+      const key = label.toLowerCase();
+      const group = groups.get(key);
+      if (group) group.items.push(item);
+      else groups.set(key, { key, title: label, items: [item] });
+    }
+  }
+
+  return Array.from(groups.values());
+}
+
+export interface BuildShelvesOptions {
+  /** Libib already returned the items in this order; do not re-sort them. */
+  preserveOrder?: boolean;
+}
+
+export function buildShelves(
+  items: CollectionItem[],
+  sort: SortKey,
+  options: BuildShelvesOptions = {},
+): ShelfGroup[] {
   if (!items.length) return [];
+  const preserveOrder = options.preserveOrder === true;
 
   switch (sort) {
     case 'title': {
+      if (preserveOrder) {
+        return groupedInOrder(items, (item) => [titleBucket(item.title)], '#');
+      }
       const groups = new Map<string, CollectionItem[]>();
       for (const item of items) {
         const bucket = titleBucket(item.title);
@@ -486,22 +532,13 @@ export function buildShelves(items: CollectionItem[], sort: SortKey): ShelfGroup
       }));
     }
     case 'creator':
-      return groupedBy(items, (item) => [primaryCreator(item.creators)], 'Unknown creator');
-    case 'publisher':
-      return groupedBy(items, (item) => [item.publisher], 'Unknown publisher');
-    case 'language':
-      return groupedBy(
-        items,
-        (item) => [item.language ? item.language[0].toUpperCase() + item.language.slice(1) : ''],
-        'Unknown language',
-      );
-    case 'type': {
-      const order = ['Books', 'Games', 'Other'];
-      return groupedBy(items, (item) => [typeLabel(item.itemType)], 'Other').sort(
-        (a, b) => order.indexOf(a.title) - order.indexOf(b.title),
-      );
-    }
+      return preserveOrder
+        ? groupedInOrder(items, (item) => [primaryCreator(item.creators)], 'Unknown creator')
+        : groupedBy(items, (item) => [primaryCreator(item.creators)], 'Unknown creator');
     case 'year': {
+      if (preserveOrder) {
+        return groupedInOrder(items, (item) => [item.year], 'Unknown year');
+      }
       const groups = new Map<string, CollectionItem[]>();
       for (const item of items) {
         const key = item.year || 'Unknown year';
@@ -519,9 +556,17 @@ export function buildShelves(items: CollectionItem[], sort: SortKey): ShelfGroup
         return Number(b.title) - Number(a.title);
       });
     }
-    case 'tag':
-      return groupedBy(items, (item) => item.tags, 'Untagged');
     case 'recent': {
+      const dated = items.some((item) => item.addedAt !== undefined);
+      if (preserveOrder) {
+        return [
+          {
+            key: 'recent',
+            title: dated ? 'Recently added' : 'All items',
+            items,
+          },
+        ];
+      }
       const numericId = (item: CollectionItem) => {
         const id = Number(item.id);
         return Number.isFinite(id) ? id : 0;
@@ -529,7 +574,6 @@ export function buildShelves(items: CollectionItem[], sort: SortKey): ShelfGroup
       const sorted = [...items].sort(
         (a, b) => (b.addedAt ?? numericId(b)) - (a.addedAt ?? numericId(a)) || byTitle(a, b),
       );
-      const dated = sorted.some((item) => item.addedAt !== undefined);
       return [
         {
           key: 'recent',
@@ -539,7 +583,13 @@ export function buildShelves(items: CollectionItem[], sort: SortKey): ShelfGroup
       ];
     }
     default:
-      return [{ key: 'all', title: 'All items', items: [...items].sort(byTitle) }];
+      return [
+        {
+          key: 'all',
+          title: 'All items',
+          items: preserveOrder ? items : [...items].sort(byTitle),
+        },
+      ];
   }
 }
 

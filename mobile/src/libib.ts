@@ -287,83 +287,129 @@ export async function addItemByBarcode(
   });
 }
 
+/** Sort keys the item endpoint accepts as a plain `order_by` value. */
+export type LibibItemSort =
+  | 'title_sort_key'
+  | 'creators_sort_key'
+  | 'added'
+  | 'publish_date';
+
 export async function getItems(
   session: LibibSession,
   libraryId: number,
   offset = 0,
+  orderBy: LibibItemSort = 'title_sort_key',
 ): Promise<LibibResponse> {
   return postMultipart(session, '/app/get-items/', {
     auth: authBlob(session),
     library_id: String(libraryId),
     offset: String(offset),
-    order_by: JSON.stringify({ 0: 'title_sort_key' }),
+    order_by: orderBy,
   });
 }
 
 export interface ItemPage {
   items: unknown[];
-  total?: number;
+  /** Libib reports the current page's item count as `total`, not the collection total. */
+  pageTotal?: number;
+  /** The cursor Libib returns for the next request. */
+  nextOffset?: number;
+  /** The server's page size, usually 50. */
+  limit?: number;
 }
 
 export interface ItemPageProgress {
   loaded: number;
+  /** Optional expected collection size, supplied by the caller. */
   total?: number;
+}
+
+function numberOf(value: unknown): number | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
 }
 
 /** The undocumented endpoint has used `items-info`; keep tolerant aliases. */
 export function readItemPage(data: LibibResponse): ItemPage {
   const items =
     [data['items-info'], data.items, data['items-info-data']].find(Array.isArray) ?? [];
-  const rawTotal = data.total ?? data['total-items'] ?? data.total_count;
-  const total =
-    typeof rawTotal === 'number'
-      ? rawTotal
-      : typeof rawTotal === 'string' && rawTotal.trim() !== ''
-        ? Number(rawTotal)
-        : undefined;
 
   return {
     items,
-    total: Number.isFinite(total) ? total : undefined,
+    pageTotal: numberOf(data.total ?? data['total-items'] ?? data.total_count),
+    nextOffset: numberOf(data.offset),
+    limit: numberOf(data.limit),
   };
 }
 
+/** Reads one page of a collection and turns a Libib failure into an error. */
+export async function getItemPage(
+  session: LibibSession,
+  libraryId: number,
+  offset = 0,
+  orderBy: LibibItemSort = 'title_sort_key',
+): Promise<ItemPage> {
+  const data = await getItems(session, libraryId, offset, orderBy);
+  if (data.outcome === 'fail') {
+    throw new LibibError(
+      warningText(data)[0] ?? 'Could not load this collection.',
+      data.outcome,
+      warningText(data),
+    );
+  }
+  return readItemPage(data);
+}
+
 /**
- * Reads every page of a collection. The endpoint pages by `offset`; the page
- * size is whatever Libib chooses, so the loop advances by the number of items
- * actually returned and stops on a short/empty page or the reported total.
+ * Reads every page of a collection. Libib's `total` is the current page's
+ * count, so it cannot be used to stop: pages are followed by the `offset`
+ * cursor the server returns, or by the number of items when no cursor is
+ * present, until an empty or repeated page.
  */
 export async function getAllItems(
   session: LibibSession,
   libraryId: number,
   onProgress?: (progress: ItemPageProgress) => void,
-  options: { maxItems?: number } = {},
+  options: { maxItems?: number; expectedTotal?: number; orderBy?: LibibItemSort } = {},
 ): Promise<unknown[]> {
   const maxItems = options.maxItems ?? 5000;
+  const expectedTotal =
+    typeof options.expectedTotal === 'number' && options.expectedTotal > 0
+      ? options.expectedTotal
+      : undefined;
   const all: unknown[] = [];
-  let total: number | undefined;
+  let offset = 0;
   let previousSignature = '';
 
   for (let page = 0; page < 200 && all.length < maxItems; page += 1) {
-    const data = await getItems(session, libraryId, all.length);
-    if (data.outcome === 'fail') {
-      throw new LibibError(
-        warningText(data)[0] ?? 'Could not load this collection.',
-        data.outcome,
-        warningText(data),
-      );
-    }
-    const { items, total: reportedTotal } = readItemPage(data);
-    if (reportedTotal !== undefined) total = reportedTotal;
+    const { items, nextOffset, limit } = await getItemPage(
+      session,
+      libraryId,
+      offset,
+      options.orderBy ?? 'title_sort_key',
+    );
     if (!items.length) break;
 
-    const signature = JSON.stringify(items[0]).slice(0, 200);
-    if (page > 0 && signature === previousSignature) break;
+    const signature = JSON.stringify(items);
+    if (signature === previousSignature) break;
     previousSignature = signature;
 
     all.push(...items);
-    onProgress?.({ loaded: Math.min(all.length, maxItems), total });
-    if (total !== undefined && all.length >= total) break;
+    onProgress?.({
+      loaded: Math.min(all.length, maxItems),
+      total: expectedTotal,
+    });
+
+    // A short page means the collection ended, so skip the extra empty request.
+    if (limit !== undefined && limit > 0 && items.length < limit) break;
+
+    const next = nextOffset !== undefined && nextOffset > offset ? nextOffset : offset + items.length;
+    if (next <= offset) break;
+    offset = next;
   }
 
   return all.slice(0, maxItems);
