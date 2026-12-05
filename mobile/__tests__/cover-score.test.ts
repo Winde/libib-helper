@@ -38,6 +38,21 @@ function flatImage() {
   return { width, height, data };
 }
 
+function bannerImage() {
+  const width = 384;
+  const height = 96;
+  const data = canvas(width, height, [10, 10, 10]);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const offset = (y * width + x) * 4;
+      data[offset] = (x * 7 + y * 3) % 255;
+      data[offset + 1] = (x * 3 + y * 11) % 255;
+      data[offset + 2] = (x * 13 + y * 5) % 255;
+    }
+  }
+  return { width, height, data };
+}
+
 function boxImage() {
   const width = 96;
   const height = 96;
@@ -98,6 +113,7 @@ jest.mock('expo-image-manipulator', () => {
 });
 
 import { File, type Directory } from 'expo-file-system';
+import * as coverAnalysis from '../src/coverAnalysis';
 import { chooseBestCover } from '../src/coverScore';
 import type { CoverCandidate } from '../src/adapters/types';
 
@@ -153,6 +169,39 @@ describe('chooseBestCover', () => {
 
     expect(choice?.url).toBe(flat.url);
     expect(choice?.cover).toBeDefined();
+  });
+
+  it('clears a banner instead of keeping it as the cover', async () => {
+    const current = candidate();
+    mockDecodedImages = [bannerImage()];
+
+    const choice = await chooseBestCover([current], { defaultUrl: current.url });
+
+    expect(choice).toMatchObject({ remove: true, url: '' });
+  });
+
+  it('clears a non-cover image that scores as junk', async () => {
+    const current = candidate();
+    const base = coverAnalysis.analyzeCover(flatImage().data, 96, 96);
+    const analyze = jest.spyOn(coverAnalysis, 'analyzeCover');
+    analyze.mockReturnValueOnce({ ...base, score: 20 });
+    mockDecodedImages = [flatImage()];
+
+    const choice = await chooseBestCover([current], { defaultUrl: current.url });
+
+    expect(choice).toMatchObject({ remove: true, url: '' });
+    analyze.mockRestore();
+  });
+
+  it('replaces a banner with a real flat cover', async () => {
+    const current = candidate();
+    const flat = candidate({ url: 'https://shop.example.com/flat.jpg', position: 1 });
+    mockDecodedImages = [bannerImage(), flatImage()];
+
+    const choice = await chooseBestCover([current, flat], { defaultUrl: current.url });
+
+    expect(choice?.url).toBe(flat.url);
+    expect(choice?.remove).toBeUndefined();
   });
 
   it('returns null when every download fails', async () => {

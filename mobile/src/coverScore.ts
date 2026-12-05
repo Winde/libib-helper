@@ -23,6 +23,8 @@ export interface CoverChoice {
   score: number;
   /** A local, cropped/normalized file ready to upload. */
   cover?: CoverFile;
+  /** The current image is a banner/UI strip, not a cover; clear it. */
+  remove?: boolean;
   analysis: CoverAnalysis;
 }
 
@@ -30,6 +32,14 @@ interface ScoredCandidate {
   candidate: CoverCandidate;
   file: File;
   analysis: CoverAnalysis;
+}
+
+function isBanner(analysis: CoverAnalysis): boolean {
+  return analysis.aspect > 2.5 || analysis.aspect < 0.35;
+}
+
+function isJunkCover(analysis: CoverAnalysis): boolean {
+  return isBanner(analysis) || analysis.score < 30;
 }
 
 function extensionFor(url: string): string {
@@ -201,7 +211,21 @@ export async function chooseBestCover(
   const current = scored.find((entry) => entry.candidate.url === options.defaultUrl);
   const minImprovement = options.minImprovement ?? DEFAULT_MIN_IMPROVEMENT;
 
-  if (best.effective < 55) return null;
+  const bestIsJunk = isJunkCover(best.analysis);
+  const currentIsJunk = Boolean(current && isJunkCover(current.analysis));
+  if (best.effective < 55) {
+    if (bestIsJunk && (currentIsJunk || best.candidate.url === options.defaultUrl)) {
+      return {
+        url: '',
+        score: best.effective,
+        remove: true,
+        analysis: best.analysis,
+      };
+    }
+    // A real (if poor) cover still beats a banner/UI image; otherwise keep the
+    // current image.
+    if (!(currentIsJunk && !bestIsJunk)) return null;
+  }
   if (current && best !== current && best.effective < current.effective + minImprovement) {
     return null;
   }

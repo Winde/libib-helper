@@ -1057,7 +1057,10 @@ function ReviewScreen({
     void chooseBestCover(candidates, { defaultUrl: current })
       .then((choice) => {
         if (cancelled || !choice || coverTouched.current) return;
-        if (choice.cover) {
+        if (choice.remove) {
+          setLocalCover(null);
+          setDraft((currentDraft) => ({ ...currentDraft, coverUrl: undefined }));
+        } else if (choice.cover) {
           setLocalCover(choice.cover);
         } else if (choice.url !== current) {
           setDraft((currentDraft) => ({ ...currentDraft, coverUrl: choice.url }));

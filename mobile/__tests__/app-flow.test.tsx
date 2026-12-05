@@ -86,9 +86,14 @@ jest.mock('../src/enrichment', () => ({
   resolveExternalBook: jest.fn(),
 }));
 
+jest.mock('../src/coverScore', () => ({
+  chooseBestCover: jest.fn(async () => null),
+}));
+
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { useCameraPermissions } from 'expo-camera';
 import App from '../App';
+import { chooseBestCover } from '../src/coverScore';
 import { resolveExternalBook } from '../src/enrichment';
 import type { EnrichedBook } from '../src/enrichment';
 import {
@@ -122,6 +127,7 @@ const mockAddItem = jest.mocked(addItemByBarcode);
 const mockCreateManualEntry = jest.mocked(createManualEntry);
 const mockUploadCover = jest.mocked(uploadCover);
 const mockResolveBook = jest.mocked(resolveExternalBook);
+const mockChooseCover = jest.mocked(chooseBestCover);
 const mockCheckForUpdate = jest.mocked(checkForUpdate);
 const mockUseCameraPermissions = jest.mocked(useCameraPermissions);
 const mockLoadSession = jest.mocked(loadSession);
@@ -382,6 +388,39 @@ describe('scanner flow', () => {
         type: 'image/jpeg',
       }),
     );
+  });
+
+  it('hands RPG cover candidates to the cover scorer', async () => {
+    mockAddItem.mockResolvedValue({
+      outcome: 'fail',
+      error: [{ warning: 'Not in Libib.' }],
+    });
+    const candidates = [
+      {
+        url: 'https://example.com/cover.jpg',
+        source: 'example.com',
+        position: 0,
+        prior: 3,
+      },
+      {
+        url: 'https://shop.example.com/cover.jpg',
+        source: 'shop.example.com',
+        position: 0,
+        prior: 3,
+      },
+    ];
+    mockResolveBook.mockResolvedValue({ ...enrichedBook, coverCandidates: candidates });
+
+    await renderApp();
+    await screen.findByText('Libib Scanner');
+    await scan();
+    await screen.findByText('Review & add');
+
+    await waitFor(() => {
+      expect(mockChooseCover).toHaveBeenCalledWith(candidates, {
+        defaultUrl: 'https://example.com/cover.jpg',
+      });
+    });
   });
 
   it('logs out when Libib expires the session', async () => {

@@ -36,6 +36,14 @@ function enriched(overrides: Partial<EnrichedBook> = {}): EnrichedBook {
     description: 'A full description.',
     price: '19.99',
     coverUrl: 'https://example.com/cover.jpg',
+    coverCandidates: [
+      {
+        url: 'https://example.com/cover.jpg',
+        source: 'example.com',
+        position: 0,
+        prior: 3,
+      },
+    ],
     sourceUrl: 'https://example.com/book',
     sourceName: 'example.com',
     isbn13: '9780306406157',
@@ -115,6 +123,14 @@ describe('rpgAdapter', () => {
       description: 'A full description.',
       price: '19.99',
       coverUrl: 'https://example.com/cover.jpg',
+      coverCandidates: [
+        {
+          url: 'https://example.com/cover.jpg',
+          source: 'example.com',
+          position: 0,
+          prior: 3,
+        },
+      ],
       sourceUrl: 'https://example.com/book',
       sourceName: 'example.com',
       language: 'spanish',

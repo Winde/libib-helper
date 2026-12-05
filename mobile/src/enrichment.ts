@@ -1,4 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { candidatesFromUrls, mergeCoverCandidates } from './adapters/covers';
+import type { CoverCandidate } from './adapters/types';
 import { lookupOpenLibraryByIsbn, type BookLookup } from './lookup';
 import { languageLabel } from './tags';
 
@@ -10,6 +12,7 @@ export interface EnrichedBook {
   description: string;
   price: string;
   coverUrl?: string;
+  coverCandidates?: CoverCandidate[];
   sourceUrl: string;
   sourceName: string;
   isbn13: string;
@@ -28,6 +31,11 @@ interface SearchResult {
 
 const RPG_SHOPS = [
   'todostuslibros.com',
+  // Spanish RPG publishers/shops: they usually publish an unwatermarked
+  // front cover even when the ISBN databases only have a small one.
+  'nosolorol.com',
+  'edgeent.com',
+  'devir.es',
   'grupoquorum.com',
   'vaporvell.cat',
   'libreriaproteo.com',
@@ -263,17 +271,26 @@ function extractPage(html: string, pageUrl: string, fallbackTitle: string, fallb
   let imgMatch: RegExpExecArray | null;
   while ((imgMatch = imgPattern.exec(html))) imageCandidates.push(decodeEntities(imgMatch[1]));
 
-  const images = imageCandidates
-    .map((src) => {
-      try {
-        return new URL(src, pageUrl).toString();
-      } catch {
-        return null;
-      }
-    })
-    .filter((src): src is string => Boolean(src))
-    .filter((src) => !/(fachada|logo|banner|sprite|icon|placeholder|pixel_gris)/i.test(src))
-    .filter((src) => /\.(jpe?g|jfif|png|webp|gif)(\?|$)/i.test(src));
+  const images = Array.from(
+    new Set(
+      imageCandidates
+        .map((src) => {
+          try {
+            return new URL(src, pageUrl).toString();
+          } catch {
+            return null;
+          }
+        })
+        .filter((src): src is string => Boolean(src))
+        .filter(
+          (src) =>
+            !/(fachada|logo|banner|sprite|icon|placeholder|pixel_gris|flyout|spinner|loading|transparent|blank|no[-_]?image|no[-_]?cover|1x1|piv|fallback|widget|cta|yourprime|baby-products|1500x150)/i.test(
+              src,
+            ),
+        )
+        .filter((src) => /\.(jpe?g|jfif|png|webp|gif)(\?|$)/i.test(src)),
+    ),
+  );
 
   const image =
     images.find((src) => /rainpos|product|cover|item|large|full/i.test(src)) ?? images[0];
@@ -340,6 +357,27 @@ function sourceRank(name: string): number {
   return 2;
 }
 
+const WATERMARK_HINT = /(marcadas|watermark|watermarked|wm_)/i;
+
+function isWatermarkedCover(url?: string): boolean {
+  return Boolean(url && WATERMARK_HINT.test(url));
+}
+
+function coverSourcePrior(name: string, url?: string): number {
+  return (sourceRank(name) - 1) * 3 - (isWatermarkedCover(url) ? 12 : 0);
+}
+
+function pageCoverCandidates(
+  page: ExtractedPage,
+  sourceName: string,
+): CoverCandidate[] {
+  // One cover per page. Book galleries also contain footers, logos and back
+  // covers; the useful comparison is between providers, not every image.
+  return candidatesFromUrls([page.image], sourceName, (url) =>
+    coverSourcePrior(sourceName, url),
+  );
+}
+
 function qualityDescription(value: string): boolean {
   const text = value.trim();
   if (text.length < 40) return false;
@@ -374,6 +412,7 @@ function bookScore(book: EnrichedBook): number {
 }
 
 function fromLookup(book: BookLookup, isbn13: string): EnrichedBook {
+  const sourceName = book.source === 'openlibrary' ? 'openlibrary.org' : 'books.google.com';
   return {
     title: book.title,
     creators: book.authors.join(', '),
@@ -382,11 +421,14 @@ function fromLookup(book: BookLookup, isbn13: string): EnrichedBook {
     description: book.description ?? '',
     price: '',
     coverUrl: book.coverUrl,
+    coverCandidates: candidatesFromUrls([book.coverUrl], sourceName, (url) =>
+      coverSourcePrior(sourceName, url),
+    ),
     sourceUrl:
       book.source === 'openlibrary'
         ? `https://openlibrary.org/isbn/${isbn13}`
         : `https://books.google.com/books?vid=ISBN${isbn13}`,
-    sourceName: book.source === 'openlibrary' ? 'openlibrary.org' : 'books.google.com',
+    sourceName,
     isbn13,
     isbn10: isbn10From13(isbn13),
     language: '',
@@ -398,8 +440,15 @@ function mergeCandidates(candidates: EnrichedBook[], isbn13: string): EnrichedBo
   const primary = ranked.find((candidate) => candidate.title && candidate.coverUrl) ?? ranked[0];
   const cover =
     ranked.find(
-      (candidate) => candidate.coverUrl && sourceRank(candidate.sourceName) >= 2,
-    )?.coverUrl ?? ranked.find((candidate) => candidate.coverUrl)?.coverUrl;
+      (candidate) =>
+        candidate.coverUrl &&
+        !isWatermarkedCover(candidate.coverUrl) &&
+        sourceRank(candidate.sourceName) >= 2,
+    )?.coverUrl ??
+    ranked.find(
+      (candidate) => candidate.coverUrl && !isWatermarkedCover(candidate.coverUrl),
+    )?.coverUrl ??
+    ranked.find((candidate) => candidate.coverUrl)?.coverUrl;
   const creators = ranked.find((candidate) => candidate.creators)?.creators ?? '';
   const description =
     ranked
@@ -418,6 +467,23 @@ function mergeCandidates(candidates: EnrichedBook[], isbn13: string): EnrichedBo
       (source, index, array) =>
         array.findIndex((entry) => entry.name === source.name) === index,
     );
+  const coverCandidates = mergeCoverCandidates(
+    ...ranked.map((candidate) => candidate.coverCandidates),
+  );
+  for (const candidate of ranked) {
+    if (
+      !candidate.coverUrl ||
+      coverCandidates.some((entry) => entry.url === candidate.coverUrl)
+    ) {
+      continue;
+    }
+    coverCandidates.push({
+      url: candidate.coverUrl,
+      source: candidate.sourceName,
+      position: 0,
+      prior: coverSourcePrior(candidate.sourceName, candidate.coverUrl),
+    });
+  }
 
   return {
     title: cleanTitle(primary.title) || primary.title,
@@ -427,6 +493,7 @@ function mergeCandidates(candidates: EnrichedBook[], isbn13: string): EnrichedBo
     description,
     price,
     coverUrl: cover,
+    coverCandidates,
     sourceUrl: primary.sourceUrl,
     sourceName: primary.sourceName,
     isbn13,
@@ -438,7 +505,7 @@ function mergeCandidates(candidates: EnrichedBook[], isbn13: string): EnrichedBo
 
 function isGoodEnough(book: EnrichedBook | null): boolean {
   if (!book) return false;
-  if (!book.title || !book.coverUrl) return false;
+  if (!book.title || !book.coverUrl || isWatermarkedCover(book.coverUrl)) return false;
   if (sourceRank(book.sourceName) < 2) return false;
   if (!book.creators && !book.publisher) return false;
   return true;
@@ -476,6 +543,7 @@ async function lookupSpanishIsbn(isbn13: string): Promise<EnrichedBook | null> {
     description: page.description,
     price: page.price,
     coverUrl: page.image,
+    coverCandidates: pageCoverCandidates(page, 'todostuslibros.com'),
     sourceUrl: url,
     sourceName: 'todostuslibros.com',
     isbn13,
@@ -485,7 +553,7 @@ async function lookupSpanishIsbn(isbn13: string): Promise<EnrichedBook | null> {
   };
 }
 
-const CACHE_PREFIX = 'libib.enrichment.v3.';
+const CACHE_PREFIX = 'libib.enrichment.v4.';
 const GOOD_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const INCOMPLETE_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -518,8 +586,13 @@ async function searchWebCandidates(isbn13: string): Promise<EnrichedBook[]> {
   const results = await searchIsbn(isbn13);
   if (results.length === 0) return [];
 
+  // Prefer known RPG shops; a marketplace result is still useful when it is
+  // the only one, but it often carries a UI image instead of the cover.
+  const preferred = results.filter((result) => result.score > 0);
+  const selected = (preferred.length ? preferred : results).slice(0, 4);
+
   const pages = await Promise.all(
-    results.slice(0, 4).map(async (result) => {
+    selected.map(async (result) => {
       const html = await fetchText(result.url, 8000);
       if (!html) return null;
 
@@ -539,6 +612,7 @@ async function searchWebCandidates(isbn13: string): Promise<EnrichedBook[]> {
       description: page.description || result.snippet,
       price: page.price,
       coverUrl: page.image,
+      coverCandidates: pageCoverCandidates(page, result.host),
       sourceUrl: result.url,
       sourceName: result.host,
       isbn13,

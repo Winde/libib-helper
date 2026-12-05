@@ -329,7 +329,12 @@ export function extractPage(
           }
         })
         .filter((src): src is string => Boolean(src))
-        .filter((src) => !/(fachada|logo|banner|sprite|icon|placeholder|pixel_gris)/i.test(src))
+        .filter(
+          (src) =>
+            !/(fachada|logo|banner|sprite|icon|placeholder|pixel_gris|flyout|spinner|loading|transparent|blank|no[-_]?image|no[-_]?cover|1x1|piv|fallback|widget|cta|yourprime|baby-products|1500x150)/i.test(
+              src,
+            ),
+        )
         .filter((src) => /\.(jpe?g|jfif|png|webp|gif)(\?|$)/i.test(src)),
     ),
   );

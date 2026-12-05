@@ -14,6 +14,7 @@ function itemFromEnrichedBook(book: EnrichedBook): AdapterItem {
     description: book.description,
     price: book.price,
     coverUrl: book.coverUrl,
+    coverCandidates: book.coverCandidates,
     sourceUrl: book.sourceUrl,
     sourceName: book.sourceName,
     language: book.language,

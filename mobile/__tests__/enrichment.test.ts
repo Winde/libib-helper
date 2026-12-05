@@ -3,7 +3,7 @@ import type { EnrichedBook } from '../src/enrichment';
 import { resolveExternalBook } from '../src/enrichment';
 
 const mockFetch = jest.fn();
-const CACHE_PREFIX = 'libib.enrichment.v3.';
+const CACHE_PREFIX = 'libib.enrichment.v4.';
 const DAY = 24 * 60 * 60 * 1000;
 
 function okText(body: string) {
@@ -108,6 +108,7 @@ function retailerPage({
   title = 'Retailer Book',
   description = 'A complete retailer description that is long enough to pass the quality check.',
   image = 'https://shop.example.com/cover.jpg',
+  images = [] as string[],
 } = {}) {
   return `
     <html>
@@ -116,6 +117,7 @@ function retailerPage({
         <meta property="og:description" content="${description}" />
         <meta property="og:image" content="${image}" />
       </head>
+      <body>${images.map((src) => `<img src="${src}" />`).join('')}</body>
     </html>
   `;
 }
@@ -129,6 +131,26 @@ beforeEach(async () => {
 describe('cache behavior', () => {
   it('returns a complete cached book without any network calls', async () => {
     const book = goodBook();
+    await AsyncStorage.setItem(
+      `${CACHE_PREFIX}9780306406157`,
+      JSON.stringify({ at: Date.now(), book }),
+    );
+
+    expect(await resolveExternalBook('9780306406157')).toEqual(book);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('preserves cover candidates in the cache', async () => {
+    const book = goodBook({
+      coverCandidates: [
+        {
+          url: 'https://covers.example.com/book.jpg',
+          source: 'shop.example.com',
+          position: 0,
+          prior: 3,
+        },
+      ],
+    });
     await AsyncStorage.setItem(
       `${CACHE_PREFIX}9780306406157`,
       JSON.stringify({ at: Date.now(), book }),
@@ -378,6 +400,43 @@ describe('Spanish ISBN shortcut', () => {
     expect(await resolveExternalBook(SPANISH_ISBN)).toBeNull();
   });
 
+  it('prefers an unwatermarked cover when todostuslibros only has a marked one', async () => {
+    const shopUrl = 'https://shop.example.com/book';
+    mockFetch.mockImplementation(async (url: string) => {
+      const value = String(url);
+      if (value.includes('busquedas')) return okText(todostuslibrosSearch());
+      if (value.includes('/libros/')) {
+        return okText(
+          todostuslibrosProduct().replace(
+            'https://www.todostuslibros.com/cover.jpg',
+            'https://static.cegal.es/imagenes/marcadas/9788494/book.gif',
+          ),
+        );
+      }
+      if (value.includes('html.duckduckgo.com')) {
+        return okText(duckDuckGo([{ url: shopUrl }]));
+      }
+      if (value === shopUrl) {
+        return okText(retailerPage({ image: 'https://shop.example.com/cover.jpg' }));
+      }
+      return notFound();
+    });
+
+    const result = await resolveExternalBook(SPANISH_ISBN);
+    const urls = (result?.coverCandidates ?? []).map((candidate) => candidate.url);
+
+    expect(result?.coverUrl).toBe('https://shop.example.com/cover.jpg');
+    expect(urls).toEqual(
+      expect.arrayContaining([
+        'https://static.cegal.es/imagenes/marcadas/9788494/book.gif',
+        'https://shop.example.com/cover.jpg',
+      ]),
+    );
+    expect(
+      mockFetch.mock.calls.some(([url]) => String(url).includes('html.duckduckgo.com')),
+    ).toBe(true);
+  });
+
   it('only takes the shortcut for 97884 ISBNs', async () => {
     mockFetch.mockResolvedValue(notFound());
 
@@ -420,6 +479,92 @@ describe('web search layer', () => {
       sourceUrl: shopUrl,
       sources: [{ name: 'shop.example.com', url: shopUrl }],
     });
+  });
+
+  it('keeps the primary retailer cover, not footer or gallery images', async () => {
+    const shopUrl = 'https://shop.example.com/book';
+    mockFetch.mockImplementation(async (url: string) => {
+      const value = String(url);
+      if (value.includes('html.duckduckgo.com')) {
+        return okText(duckDuckGo([{ url: shopUrl }]));
+      }
+      if (value === shopUrl) {
+        return okText(
+          retailerPage({
+            images: [
+              'https://shop.example.com/logo.png',
+              'https://shop.example.com/cover-large.jpg',
+              'https://shop.example.com/back.jpg',
+            ],
+          }),
+        );
+      }
+      return notFound();
+    });
+
+    const result = await resolveExternalBook('9780306406157');
+    const urls = (result?.coverCandidates ?? []).map((candidate) => candidate.url);
+
+    expect(urls).toEqual(['https://shop.example.com/cover.jpg']);
+    expect(result?.coverCandidates?.[0]).toMatchObject({
+      source: 'shop.example.com',
+      position: 0,
+    });
+  });
+
+  it('combines the Open Library cover with later retailer candidates', async () => {
+    const shopUrl = 'https://shop.example.com/book';
+    mockFetch.mockImplementation(async (url: string) => {
+      const value = String(url);
+      if (value.includes('openlibrary.org')) return okJson(openLibraryPayload());
+      if (value.includes('html.duckduckgo.com')) {
+        return okText(duckDuckGo([{ url: shopUrl }]));
+      }
+      if (value === shopUrl) {
+        return okText(
+          retailerPage({
+            images: ['https://shop.example.com/cover-large.jpg'],
+          }),
+        );
+      }
+      return notFound();
+    });
+
+    const result = await resolveExternalBook('9780306406157');
+    const urls = (result?.coverCandidates ?? []).map((candidate) => candidate.url);
+
+    expect(urls).toEqual(
+      expect.arrayContaining([
+        'https://covers.openlibrary.org/book.jpg',
+        'https://shop.example.com/cover.jpg',
+      ]),
+    );
+  });
+
+  it('ignores an Amazon-style flyout placeholder and keeps the real image', async () => {
+    const shopUrl = 'https://shop.example.com/book';
+    mockFetch.mockImplementation(async (url: string) => {
+      const value = String(url);
+      if (value.includes('html.duckduckgo.com')) {
+        return okText(duckDuckGo([{ url: shopUrl }]));
+      }
+      if (value === shopUrl) {
+        return okText(
+          retailerPage({
+            image:
+              'https://images-na.ssl-images-amazon.com/images/G/01/omaha/images/yoda/flyout_72dpi.png',
+            images: ['https://shop.example.com/real-cover.jpg'],
+          }),
+        );
+      }
+      return notFound();
+    });
+
+    const result = await resolveExternalBook('9780306406157');
+    const urls = (result?.coverCandidates ?? []).map((candidate) => candidate.url);
+
+    expect(result?.coverUrl).toBe('https://shop.example.com/real-cover.jpg');
+    expect(urls).toEqual(['https://shop.example.com/real-cover.jpg']);
   });
 
   it('skips search-result pages that cannot be fetched', async () => {
