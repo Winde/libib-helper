@@ -1,5 +1,15 @@
 import type { NormalizedBarcode } from '../isbn';
 import { languageLabel } from '../tags';
+import { candidatesFromUrls, mergeCoverCandidates } from './covers';
+import {
+  devirProductUrlFromHtml,
+  devirSearchUrl,
+  isDevirPublisher,
+  preferRetailerCover,
+  retailerPageCoverUrls,
+  retailerUrlPrior,
+} from './retailerCovers';
+import { strongTitleMatch, titlesOverlap } from './titles';
 import type { AdapterItem, AdapterSettings, LookupAdapter } from './types';
 import {
   decodeEntities,
@@ -14,6 +24,11 @@ const GAMEUPC_TEST_KEY = 'test_test_test_test_test';
 
 const GAME_SHOPS = [
   'boardgamegeek.com',
+  // Publishers often expose a flat front cover even when shops only have a
+  // 3D box render. Devir calls it "-frontflat".
+  'deviramericas.com',
+  'devir.es',
+  'devir.com',
   'miniaturemarket.com',
   'gamenerdz.com',
   'coolstuffinc.com',
@@ -113,51 +128,6 @@ function looksLikeDifferentMedia(value: string): boolean {
   return /(kindle|paperback|hardcover|audiobook|e-?book|thriller|free download|borrow|blu-?ray|\bdvd\b|prime video|discogs|wowhead|imdb|goodreads)/i.test(
     value,
   );
-}
-
-const TITLE_STOP_WORDS = new Set([
-  'the',
-  'and',
-  'for',
-  'with',
-  'from',
-  'this',
-  'that',
-  'new',
-  'edition',
-  'version',
-  'board',
-  'game',
-  'games',
-  'card',
-  'cards',
-  'juego',
-  'juegos',
-  'mesa',
-  'cartas',
-  'de',
-  'del',
-  'la',
-  'el',
-  'los',
-  'las',
-  'y',
-]);
-
-function titleWords(value: string): string[] {
-  return value
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .split(' ')
-    .filter((word) => word.length > 2 && !TITLE_STOP_WORDS.has(word));
-}
-
-/** True when two titles share a meaningful word, e.g. Gloomhaven. */
-function titlesOverlap(a: string, b: string): boolean {
-  const words = new Set(titleWords(a));
-  return titleWords(b).some((word) => words.has(word));
 }
 
 function isGameGoUpc(info: GoUpcInfo): boolean {
@@ -581,6 +551,7 @@ async function lookupBgg(
     publishDate: year ?? '',
     description: description ?? '',
     coverUrl: image || thumbnail,
+    coverCandidates: candidatesFromUrls([image, thumbnail], 'boardgamegeek.com', () => 2),
     players: playerRange(minPlayers, maxPlayers),
     playTime: playTimeRange(minPlayTime, maxPlayTime, playingTime),
     ageGroup: minAge ? `${minAge}+` : '',
@@ -612,6 +583,11 @@ function itemFromGameUpc(
     description: '',
     price: '',
     coverUrl: info.image_url || info.thumbnail_url,
+    coverCandidates: candidatesFromUrls(
+      [info.image_url, info.thumbnail_url],
+      'boardgamegeek.com',
+      () => 2,
+    ),
     sourceUrl:
       info.page_url ??
       (info.id ? `https://boardgamegeek.com/boardgame/${info.id}` : ''),
@@ -637,6 +613,7 @@ function itemFromGoUpc(info: GoUpcInfo, code: NormalizedBarcode): AdapterItem {
     description: info.description,
     price: '',
     coverUrl: info.image,
+    coverCandidates: candidatesFromUrls([info.image], 'go-upc.com', () => -2),
     sourceUrl: `https://go-upc.com/search?q=${encodeURIComponent(code.digits)}`,
     sourceName: 'go-upc.com',
   };
@@ -651,6 +628,7 @@ function mergeItem(base: AdapterItem, extra: Partial<AdapterItem>): AdapterItem 
     publishDate: extra.publishDate || base.publishDate,
     description: extra.description || base.description,
     coverUrl: extra.coverUrl || base.coverUrl,
+    coverCandidates: mergeCoverCandidates(base.coverCandidates, extra.coverCandidates),
     players: extra.players || base.players,
     playTime: extra.playTime || base.playTime,
     ageGroup: extra.ageGroup || base.ageGroup,
@@ -679,6 +657,13 @@ async function fromRetailer(code: NormalizedBarcode): Promise<AdapterItem | null
     if (!page.title && !page.image) continue;
     if (looksLikeDifferentMedia(`${page.title} ${page.description}`)) continue;
 
+    // Only take images from a page that is about this barcode (or at least
+    // about the same title). A shop search can return an unrelated product.
+    const pageMatches =
+      html.includes(code.digits) || strongTitleMatch(page.title, result.title);
+    if (!pageMatches) continue;
+
+    const coverUrls = retailerPageCoverUrls(result.host, page);
     return {
       barcode: code.digits,
       upc: code.kind === 'upc' ? code.digits : undefined,
@@ -688,7 +673,12 @@ async function fromRetailer(code: NormalizedBarcode): Promise<AdapterItem | null
       publishDate: page.published ? page.published.slice(0, 10) : '',
       description: page.description || result.snippet,
       price: page.price,
-      coverUrl: page.image,
+      coverUrl: coverUrls[0] ?? page.image,
+      coverCandidates: candidatesFromUrls(
+        coverUrls,
+        result.host,
+        (url) => retailerUrlPrior(result.host, url),
+      ),
       sourceUrl: result.url,
       sourceName: result.host,
       language: languageFromPage(html, page, result),
@@ -696,6 +686,39 @@ async function fromRetailer(code: NormalizedBarcode): Promise<AdapterItem | null
   }
 
   return null;
+}
+
+/**
+ * Devir publishes a flat "-frontflat" image, but its page is not always in
+ * the generic search results. The publisher search endpoint finds it by
+ * barcode. This is deliberately scoped to Devir; other shops keep the
+ * generic first-page policy.
+ */
+async function lookupDevirCover(
+  item: AdapterItem,
+  code: NormalizedBarcode,
+): Promise<{ url: string; candidates: NonNullable<AdapterItem['coverCandidates']> } | null> {
+  const searchHtml = await fetchText(devirSearchUrl(code.digits), 8000);
+  if (!searchHtml) return null;
+
+  const productUrl = devirProductUrlFromHtml(searchHtml);
+  if (!productUrl) return null;
+
+  const html = await fetchText(productUrl, 8000);
+  if (!html || !html.includes(code.digits)) return null;
+
+  const page = extractPage(html, productUrl, item.title, '');
+  const urls = retailerPageCoverUrls('deviramericas.com', page);
+  if (!urls.length) return null;
+
+  return {
+    url: urls[0],
+    candidates: candidatesFromUrls(
+      urls,
+      'deviramericas.com',
+      (url) => retailerUrlPrior('deviramericas.com', url),
+    ),
+  };
 }
 
 async function fillFromRetailer(
@@ -729,12 +752,32 @@ async function fillFromRetailer(
         html.includes(code.digits) || titlesOverlap(next.title, page.title);
       if (!pageMatches) continue;
 
+      // Images are held to a stricter match than text fields. Otherwise a
+      // vague title search ("Quest") can attach a Warhammer Quest cover.
+      const sameGameForCover =
+        html.includes(code.digits) || strongTitleMatch(next.title, page.title);
+      const coverUrls = sameGameForCover
+        ? retailerPageCoverUrls(result.host, page)
+        : [];
+      if (coverUrls.length) {
+        next.coverCandidates = mergeCoverCandidates(
+          next.coverCandidates,
+          candidatesFromUrls(
+            coverUrls,
+            result.host,
+            (url) => retailerUrlPrior(result.host, url),
+          ),
+        );
+      }
+
       if (!next.creators && page.creators) next.creators = page.creators;
       if (!next.description && page.description) next.description = page.description;
       if (!next.publisher && (page.publisher || page.brand)) {
         next.publisher = page.publisher || page.brand;
       }
-      if (!next.coverUrl && page.image) next.coverUrl = page.image;
+      if (coverUrls[0] && (!next.coverUrl || preferRetailerCover(result.host))) {
+        next.coverUrl = coverUrls[0];
+      }
       if (!next.price && page.price) next.price = page.price;
       if (!next.publishDate && page.published) next.publishDate = page.published.slice(0, 10);
       if (!next.language) {
@@ -794,7 +837,14 @@ async function resolveGame(
   if (!item) return null;
 
   if (goUpc && titlesOverlap(item.title, goUpc.title)) {
-    if (!item.coverUrl && goUpc.image) item.coverUrl = goUpc.image;
+    const sameGame = strongTitleMatch(item.title, goUpc.title);
+    if (sameGame) {
+      item.coverCandidates = mergeCoverCandidates(
+        item.coverCandidates,
+        candidatesFromUrls([goUpc.image], 'go-upc.com', () => -2),
+      );
+    }
+    if (!item.coverUrl && goUpc.image && sameGame) item.coverUrl = goUpc.image;
     if (!item.description && goUpc.description) item.description = goUpc.description;
     if (!item.publisher && goUpc.brand) item.publisher = goUpc.brand;
   }
@@ -808,8 +858,21 @@ async function resolveGame(
     if (bgg) item = mergeItem(item, bgg);
   }
 
+  // The publisher lookup runs alongside the generic retailer fill, so a Devir
+  // game does not wait for one search and then the other.
+  const devirCover =
+    isDevirPublisher(item.publisher) && item.sourceName !== 'deviramericas.com'
+      ? lookupDevirCover(item, code).catch(() => null)
+      : Promise.resolve(null);
+
   if (!item.description || !item.publisher || !item.language) {
     item = await fillFromRetailer(item, code);
+  }
+
+  const devir = await devirCover;
+  if (devir) {
+    item.coverUrl = devir.url;
+    item.coverCandidates = mergeCoverCandidates(item.coverCandidates, devir.candidates);
   }
 
   return item;

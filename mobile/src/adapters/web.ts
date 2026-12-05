@@ -12,6 +12,8 @@ export interface ExtractedPage {
   title: string;
   description: string;
   image?: string;
+  /** Every plausible product image on the page, primary first. */
+  images?: string[];
   price: string;
   brand: string;
   publisher: string;
@@ -316,17 +318,21 @@ export function extractPage(
   let imgMatch: RegExpExecArray | null;
   while ((imgMatch = imgPattern.exec(html))) imageCandidates.push(decodeEntities(imgMatch[1]));
 
-  const images = imageCandidates
-    .map((src) => {
-      try {
-        return new URL(src, pageUrl).toString();
-      } catch {
-        return null;
-      }
-    })
-    .filter((src): src is string => Boolean(src))
-    .filter((src) => !/(fachada|logo|banner|sprite|icon|placeholder|pixel_gris)/i.test(src))
-    .filter((src) => /\.(jpe?g|jfif|png|webp|gif)(\?|$)/i.test(src));
+  const images = Array.from(
+    new Set(
+      imageCandidates
+        .map((src) => {
+          try {
+            return new URL(src, pageUrl).toString();
+          } catch {
+            return null;
+          }
+        })
+        .filter((src): src is string => Boolean(src))
+        .filter((src) => !/(fachada|logo|banner|sprite|icon|placeholder|pixel_gris)/i.test(src))
+        .filter((src) => /\.(jpe?g|jfif|png|webp|gif)(\?|$)/i.test(src)),
+    ),
+  );
 
   const image =
     images.find((src) => /rainpos|product|cover|item|large|full/i.test(src)) ?? images[0];
@@ -348,6 +354,7 @@ export function extractPage(
     title: decodeEntities(title),
     description: stripTags(description),
     image,
+    images: images.slice(0, 8),
     price,
     brand: typeof brand === 'string' ? brand : '',
     publisher: typeof publisher === 'string' ? publisher : '',

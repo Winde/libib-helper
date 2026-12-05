@@ -444,6 +444,167 @@ describe('resolveGame', () => {
     });
   });
 
+  it('keeps the Devir front cover and drops its back/components/banner', async () => {
+    const code = freshUpc();
+    routeJson(
+      gameUpcPayload({
+        bgg_info_status: 'choose_from_bgg_info_or_search',
+        bgg_info: [
+          {
+            ...gameUpcPayload().bgg_info[0],
+            name: 'Warhammer Quest',
+            confidence: 47,
+            version_status: 'suggested',
+          },
+        ],
+      }),
+    );
+    mockSearchWeb.mockResolvedValue([
+      searchResult({
+        url: 'https://deviramericas.com/product/quest/',
+        host: 'deviramericas.com',
+      }),
+    ]);
+    mockExtractPage.mockReturnValue(
+      emptyPage({
+        title: 'Quest',
+        description: 'A full retailer description of the game.',
+        publisher: 'Devir',
+        image:
+          'https://devirinvestments.s3.eu-west-1.amazonaws.com/img/catalog/product/8436607941569-1200-components1.jpg',
+        images: [
+          'https://deviramericas.com/wp-content/uploads/dva-og/p-40497.jpg',
+          'https://devirinvestments.s3.eu-west-1.amazonaws.com/img/catalog/product/8436607941569-1200-components1.jpg',
+          'https://devirinvestments.s3.eu-west-1.amazonaws.com/img/catalog/product/8436607941569-1200-frontflat.jpg',
+          'https://devirinvestments.s3.eu-west-1.amazonaws.com/img/catalog/product/8436607941569-1200-backflat.jpg',
+        ],
+        language: 'spanish',
+      }),
+    );
+    mockFetchText.mockImplementation(async (url: string) => {
+      if (url.includes('go-upc.com')) {
+        return goUpcHtml({
+          title: 'Devir Quest - Juego De Mesa',
+          image: 'https://go-upc.com/3d.jpg',
+        });
+      }
+      if (url.includes('boardgamegeek.com/xmlapi2')) return '<html></html>';
+      return `<html>${code.digits}</html>`;
+    });
+
+    const item = await tabletopAdapter.resolve(code, {});
+    const urls = (item?.coverCandidates ?? []).map((candidate) => candidate.url);
+
+    expect(item?.coverUrl).toContain('frontflat.jpg');
+    expect(urls).toContain(
+      'https://devirinvestments.s3.eu-west-1.amazonaws.com/img/catalog/product/8436607941569-1200-frontflat.jpg',
+    );
+    expect(urls).not.toContain(
+      'https://devirinvestments.s3.eu-west-1.amazonaws.com/img/catalog/product/8436607941569-1200-backflat.jpg',
+    );
+    expect(urls).not.toContain(
+      'https://devirinvestments.s3.eu-west-1.amazonaws.com/img/catalog/product/8436607941569-1200-components1.jpg',
+    );
+    // GameUPC matched Warhammer Quest at 47%; its image must not enter the pool.
+    expect(urls).not.toContain('https://cdn.example.com/cover.jpg');
+  });
+
+  it('finds the Devir frontflat directly when search does not return Devir', async () => {
+    const code = freshUpc();
+    routeJson(
+      gameUpcPayload({
+        bgg_info_status: 'choose_from_bgg_info_or_search',
+        bgg_info: [
+          {
+            ...gameUpcPayload().bgg_info[0],
+            name: 'Warhammer Quest',
+            confidence: 47,
+            version_status: 'suggested',
+          },
+        ],
+      }),
+    );
+    mockSearchWeb.mockResolvedValue([]);
+    mockExtractPage.mockReturnValue(
+      emptyPage({
+        title: 'Quest',
+        description: 'A full publisher description of the game.',
+        publisher: 'Devir',
+        image:
+          'https://devirinvestments.s3.eu-west-1.amazonaws.com/img/catalog/product/8436607941569-1200-components1.jpg',
+        images: [
+          'https://devirinvestments.s3.eu-west-1.amazonaws.com/img/catalog/product/8436607941569-1200-components1.jpg',
+          'https://devirinvestments.s3.eu-west-1.amazonaws.com/img/catalog/product/8436607941569-1200-frontflat.jpg',
+          'https://devirinvestments.s3.eu-west-1.amazonaws.com/img/catalog/product/8436607941569-1200-backflat.jpg',
+        ],
+        language: 'spanish',
+      }),
+    );
+    mockFetchText.mockImplementation(async (url: string) => {
+      if (url.includes('go-upc.com')) {
+        return goUpcHtml({
+          title: 'Devir Quest - Juego De Mesa',
+          brand: 'Devir',
+          image: 'https://go-upc.com/3d.jpg',
+        });
+      }
+      if (url.includes('boardgamegeek.com/xmlapi2')) return '<html></html>';
+      if (url.includes('?s=')) {
+        return '<a href="https://deviramericas.com/product/quest/">Quest</a>';
+      }
+      if (url.includes('/product/quest/')) return `<html>${code.digits}</html>`;
+      return '<html></html>';
+    });
+
+    const item = await tabletopAdapter.resolve(code, {});
+
+    expect(item?.coverUrl).toContain('frontflat.jpg');
+    expect(item?.coverCandidates?.map((candidate) => candidate.url)).toContain(
+      'https://devirinvestments.s3.eu-west-1.amazonaws.com/img/catalog/product/8436607941569-1200-frontflat.jpg',
+    );
+  });
+
+  it('does not collect images from a retailer page about another game', async () => {
+    const code = freshUpc();
+    routeJson(
+      gameUpcPayload({
+        bgg_info_status: 'choose_from_bgg_info_or_search',
+        bgg_info: [
+          {
+            ...gameUpcPayload().bgg_info[0],
+            name: 'Warhammer Quest',
+            confidence: 47,
+            version_status: 'suggested',
+          },
+        ],
+      }),
+    );
+    mockSearchWeb.mockResolvedValue([
+      searchResult({ url: 'https://shop.example.com/warhammer', host: 'shop.example.com' }),
+    ]);
+    mockExtractPage.mockReturnValue(
+      emptyPage({
+        title: 'Warhammer Quest',
+        description: 'A different game entirely.',
+        image: 'https://shop.example.com/warhammer.jpg',
+        images: ['https://shop.example.com/warhammer.jpg'],
+      }),
+    );
+    mockFetchText.mockImplementation(async (url: string) => {
+      if (url.includes('go-upc.com')) {
+        return goUpcHtml({ title: 'Quest', image: 'https://go-upc.com/3d.jpg' });
+      }
+      if (url.includes('boardgamegeek.com/xmlapi2')) return '<html></html>';
+      return '<html>no barcode here</html>';
+    });
+
+    const item = await tabletopAdapter.resolve(code, {});
+    const urls = (item?.coverCandidates ?? []).map((candidate) => candidate.url);
+
+    expect(urls).not.toContain('https://shop.example.com/warhammer.jpg');
+    expect(item?.coverUrl).toBe('https://go-upc.com/3d.jpg');
+  });
+
   it('derives a language from an explicit Idioma field', async () => {
     mockSearchWeb.mockResolvedValue([searchResult()]);
     mockExtractPage.mockReturnValue(

@@ -78,6 +78,7 @@ describe('extractPage', () => {
       title: 'The & Game',
       description: 'An epic game.',
       image: 'https://shop.example.com/images/cover.jpg',
+      images: ['https://shop.example.com/images/cover.jpg'],
       price: '29.95',
       brand: 'Brand Co',
       publisher: 'Publisher Co',

@@ -46,8 +46,9 @@ import {
   resolveWithAdapters,
   type LookupOutcome,
 } from './src/adapters';
-import type { AdapterSettings } from './src/adapters/types';
+import type { AdapterSettings, CoverCandidate } from './src/adapters/types';
 import { AdapterSettingsModal } from './src/AdapterSettings';
+import { chooseBestCover } from './src/coverScore';
 import { CollectionScreen } from './src/CollectionScreen';
 import { BackButton } from './src/BackButton';
 import { boxKeysFor, boxSizeFromItem, rememberBoxSize } from './src/boxSizes';
@@ -113,6 +114,7 @@ interface ReviewDraft {
   notes: string;
   lengthOf: string;
   coverUrl?: string;
+  coverCandidates?: CoverCandidate[];
   sourceName?: string;
   sourceUrl?: string;
   sources?: string;
@@ -166,6 +168,7 @@ function draftFromLookup(outcome: LookupOutcome): ReviewDraft {
     notes: defaults.notes ?? (item.sourceName ? `Source: ${item.sourceName}` : ''),
     lengthOf: '',
     coverUrl: item.coverUrl,
+    coverCandidates: item.coverCandidates,
     sourceName: item.sourceName,
     sourceUrl: item.sourceUrl,
     sources: outcome.contributors?.join(', '),
@@ -1030,6 +1033,11 @@ function ReviewScreen({
   const [joinId, setJoinId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const coverTouched = useRef(false);
+  const coverRequest = useRef({
+    candidates: initialDraft.coverCandidates,
+    current: initialDraft.coverUrl,
+  });
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -1039,6 +1047,31 @@ function ReviewScreen({
     return () => subscription.remove();
   }, [busy, onCancel]);
 
+  // The form is already visible; compare provider images in the background
+  // and swap in a clearly better one without delaying the review.
+  useEffect(() => {
+    const { candidates, current } = coverRequest.current;
+    if (!candidates?.length) return;
+
+    let cancelled = false;
+    void chooseBestCover(candidates, { defaultUrl: current })
+      .then((choice) => {
+        if (cancelled || !choice || coverTouched.current) return;
+        if (choice.cover) {
+          setLocalCover(choice.cover);
+        } else if (choice.url !== current) {
+          setDraft((currentDraft) => ({ ...currentDraft, coverUrl: choice.url }));
+        }
+      })
+      .catch(() => {
+        // Cover scoring is best-effort; keep the provider's default.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const update = (key: keyof ReviewDraft, value: string) =>
     setDraft((current) => ({ ...current, [key]: value }));
 
@@ -1046,6 +1079,7 @@ function ReviewScreen({
   const isGame = draft.itemType === 'boardgame';
 
   const takePhoto = async () => {
+    coverTouched.current = true;
     try {
       const permission = await ImagePicker.requestCameraPermissionsAsync();
       if (!permission.granted) {

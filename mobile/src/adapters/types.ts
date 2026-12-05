@@ -7,6 +7,24 @@ export interface AdapterSettings {
   gameUpcKey?: string;
 }
 
+/**
+ * One image URL a provider offered for the same item. Providers often expose
+ * several sizes or gallery shots; the adapter keeps them so a later cover
+ * scorer can compare them instead of accepting the first one.
+ */
+export interface CoverCandidate {
+  url: string;
+  /** The provider or page host the image came from. */
+  source: string;
+  /** Position in the provider's gallery, primary first. */
+  position?: number;
+  /**
+   * A source-specific hint, set by the adapter that understands that source.
+   * The generic scorer does not inspect provider URL conventions.
+   */
+  prior?: number;
+}
+
 export interface AdapterItem {
   /** The barcode exactly as it was scanned (ISBN-13, EAN-13 or UPC-A digits). */
   barcode: string;
@@ -20,6 +38,7 @@ export interface AdapterItem {
   description: string;
   price: string;
   coverUrl?: string;
+  coverCandidates?: CoverCandidate[];
   sourceUrl: string;
   sourceName: string;
   /** A caveat from the source, shown in the review form notes. */

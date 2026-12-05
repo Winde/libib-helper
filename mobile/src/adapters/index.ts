@@ -1,6 +1,8 @@
 import type { NormalizedBarcode } from '../isbn';
 import type { LibibItemType } from '../libib';
+import { mergeCoverCandidates } from './covers';
 import { rpgAdapter } from './rpg';
+import { strongTitleMatch } from './titles';
 import { tabletopAdapter } from './tabletop';
 import type { AdapterItem, AdapterSettings, LookupAdapter, LookupOutcome } from './types';
 
@@ -93,6 +95,16 @@ function mergeItems(anchor: AdapterItem, others: AdapterItem[]): AdapterItem {
 
     if (other.coverUrl && isBadCover(merged.coverUrl) && !isBadCover(other.coverUrl)) {
       merged.coverUrl = other.coverUrl;
+    }
+
+    // Only compare pictures from another provider when it is describing the
+    // same game/book. A provider that found a different title must not be
+    // allowed to put its cover into the pool.
+    if (other.title && strongTitleMatch(merged.title, other.title)) {
+      merged.coverCandidates = mergeCoverCandidates(
+        merged.coverCandidates,
+        other.coverCandidates,
+      );
     }
   }
 
