@@ -54,6 +54,37 @@ describe('analyzeCover', () => {
     });
     expect(result.crop?.x).toBeLessThan(0.2);
     expect(result.crop?.y).toBeLessThan(0.1);
+    expect(result.crop?.x).toBeGreaterThan(result.bbox.x);
+    expect(result.crop?.y).toBeGreaterThan(result.bbox.y);
+    expect((result.crop?.x ?? 0) + (result.crop?.width ?? 0)).toBeLessThan(
+      result.bbox.x + result.bbox.width,
+    );
+  });
+
+  it('ignores stray pixels when finding the crop rectangle', () => {
+    const width = 96;
+    const height = 96;
+    const data = canvas(width, height);
+    fillRect(data, width, 15, 5, 80, 90, [40, 80, 150]);
+    for (const [x, y] of [
+      [5, 50],
+      [90, 50],
+      [50, 2],
+      [50, 93],
+    ]) {
+      const offset = (y * width + x) * 4;
+      data[offset] = 10;
+      data[offset + 1] = 10;
+      data[offset + 2] = 10;
+    }
+
+    const result = analyzeCover(data, width, height, 250_000);
+
+    expect(result.flat).toBe(true);
+    expect(result.bbox.x).toBeGreaterThan(0.14);
+    expect(result.bbox.y).toBeGreaterThan(0.04);
+    expect(result.bbox.width).toBeLessThan(0.72);
+    expect(result.bbox.height).toBeLessThan(0.94);
   });
 
   it('scores a 3D box silhouette below a flat cover', () => {

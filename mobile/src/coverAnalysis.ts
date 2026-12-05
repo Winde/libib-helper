@@ -175,23 +175,50 @@ export function analyzeCover(
   }
 
   const solid = new Uint8Array(width * height);
-  let minX = width;
-  let maxX = -1;
-  let minY = height;
-  let maxY = -1;
-  let solidCount = 0;
+  let rawMinX = width;
+  let rawMaxX = -1;
+  let rawMinY = height;
+  let rawMaxY = -1;
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       const index = y * width + x;
       if (exterior[index]) continue;
       solid[index] = 1;
-      solidCount += 1;
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
+      if (x < rawMinX) rawMinX = x;
+      if (x > rawMaxX) rawMaxX = x;
+      if (y < rawMinY) rawMinY = y;
+      if (y > rawMaxY) rawMaxY = y;
     }
   }
+
+  if (rawMaxX < rawMinX || rawMaxY < rawMinY) {
+    return { ...fullBleed(), score: 0 };
+  }
+
+  // A few stray pixels (anti-aliasing, a shadow, a JPEG artifact) must not
+  // define the crop box. Trim rows/columns that are less than 2% covered.
+  const rawWidth = rawMaxX - rawMinX + 1;
+  const rawHeight = rawMaxY - rawMinY + 1;
+  const rowCounts = new Array<number>(rawHeight).fill(0);
+  const colCounts = new Array<number>(rawWidth).fill(0);
+  for (let y = rawMinY; y <= rawMaxY; y += 1) {
+    for (let x = rawMinX; x <= rawMaxX; x += 1) {
+      if (!solid[y * width + x]) continue;
+      rowCounts[y - rawMinY] += 1;
+      colCounts[x - rawMinX] += 1;
+    }
+  }
+
+  const rowThreshold = Math.max(2, Math.floor(rawWidth * 0.02));
+  const colThreshold = Math.max(2, Math.floor(rawHeight * 0.02));
+  let minY = rawMinY;
+  while (minY <= rawMaxY && rowCounts[minY - rawMinY] < rowThreshold) minY += 1;
+  let maxY = rawMaxY;
+  while (maxY >= minY && rowCounts[maxY - rawMinY] < rowThreshold) maxY -= 1;
+  let minX = rawMinX;
+  while (minX <= rawMaxX && colCounts[minX - rawMinX] < colThreshold) minX += 1;
+  let maxX = rawMaxX;
+  while (maxX >= minX && colCounts[maxX - rawMinX] < colThreshold) maxX -= 1;
 
   if (maxX < minX || maxY < minY) {
     return { ...fullBleed(), score: 0 };
@@ -200,6 +227,12 @@ export function analyzeCover(
   const boxWidth = maxX - minX + 1;
   const boxHeight = maxY - minY + 1;
   const boxArea = boxWidth * boxHeight;
+  let solidCount = 0;
+  for (let y = minY; y <= maxY; y += 1) {
+    for (let x = minX; x <= maxX; x += 1) {
+      solidCount += solid[y * width + x];
+    }
+  }
   const fill = solidCount / boxArea;
 
   const lefts: number[] = [];
@@ -290,14 +323,17 @@ export function analyzeCover(
 
   let crop: CoverCrop | undefined;
   if (flat && (bbox.width < 0.98 || bbox.height < 0.98)) {
-    const padding = 0.012;
-    const x = clamp(bbox.x - padding, 0, 1);
-    const y = clamp(bbox.y - padding, 0, 1);
+    // Crop inside the detected rectangle. The thumbnail's pixel grid can
+    // overstate the box by a few source pixels, so a ~1% inset is what makes
+    // the final cover actually flush instead of leaving a white hairline.
+    const inset = 0.012;
+    const x = clamp(bbox.x + inset, 0, 1);
+    const y = clamp(bbox.y + inset, 0, 1);
     crop = {
       x,
       y,
-      width: clamp(bbox.x + bbox.width + padding, 0, 1) - x,
-      height: clamp(bbox.y + bbox.height + padding, 0, 1) - y,
+      width: clamp(bbox.x + bbox.width - inset, 0, 1) - x,
+      height: clamp(bbox.y + bbox.height - inset, 0, 1) - y,
     };
   }
 
