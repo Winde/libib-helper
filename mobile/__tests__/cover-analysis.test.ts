@@ -1,4 +1,4 @@
-import { analyzeCover } from '../src/coverAnalysis';
+import { analyzeCover, imageHasAlpha } from '../src/coverAnalysis';
 
 type Rgb = [number, number, number];
 
@@ -131,6 +131,63 @@ describe('analyzeCover', () => {
       }
     }
     expect(analyzeCover(wide, 192, 96).score).toBe(34);
+  });
+
+  it('accepts a landscape board game cover as full-bleed art', () => {
+    // A 1.38:1 card-game box front; this used to be treated as a banner.
+    const width = 138;
+    const height = 100;
+    const data = canvas(width, height, [10, 10, 10]);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const offset = (y * width + x) * 4;
+        data[offset] = (x * 5 + y * 3) % 255;
+        data[offset + 1] = (x * 3 + y * 7) % 255;
+        data[offset + 2] = (x * 11 + y * 5) % 255;
+      }
+    }
+
+    const result = analyzeCover(data, width, height);
+
+    expect(result.fullBleed).toBe(true);
+    expect(result.score).toBe(82);
+  });
+
+  it('does not mistake a transparent cut-out for a flat cover', () => {
+    // Same shape as a 3D box, but the transparent background was saved to
+    // JPEG as black. Without the alpha hint the flood fill sees a rectangle.
+    const width = 96;
+    const height = 96;
+    const data = canvas(width, height, [0, 0, 0]);
+    fillRect(data, width, 36, 12, 78, 84, [40, 80, 150]);
+
+    const result = analyzeCover(data, width, height, 250_000, true);
+
+    expect(result.transparent).toBe(true);
+    expect(result.flat).toBe(false);
+    expect(result.crop).toBeUndefined();
+    expect(result.score).toBe(62);
+  });
+
+  it('detects alpha channels in PNG and WebP headers', () => {
+    const png = new Uint8Array(33);
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    png.set([0x49, 0x48, 0x44, 0x52], 12);
+    png[25] = 6;
+    expect(imageHasAlpha(png)).toBe(true);
+
+    png[25] = 2;
+    expect(imageHasAlpha(png)).toBe(false);
+
+    const webp = new Uint8Array(32);
+    webp.set([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0], 0);
+    webp.set([0x57, 0x45, 0x42, 0x50], 8);
+    webp.set([0x56, 0x50, 0x38, 0x58], 12);
+    webp[20] = 0x10;
+    expect(imageHasAlpha(webp)).toBe(true);
+
+    webp[20] = 0;
+    expect(imageHasAlpha(webp)).toBe(false);
   });
 
   it('returns a zero score for a blank image', () => {

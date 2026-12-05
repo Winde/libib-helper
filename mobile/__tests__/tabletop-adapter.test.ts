@@ -151,6 +151,8 @@ function bggVersionXml() {
           <yearpublished value="2013" />
           <link type="language" value="English" />
           <link type="boardgamepublisher" value="BGG Publisher" />
+          <image>https://bgg.example.com/english-edition.jpg</image>
+          <thumbnail>https://bgg.example.com/english-edition-thumb.jpg</thumbnail>
           <width value="11.811" />
           <length value="14.57" />
           <depth value="2.76" />
@@ -160,6 +162,7 @@ function bggVersionXml() {
           <name type="primary" value="German edition" />
           <yearpublished value="2014" />
           <link type="language" value="German" />
+          <image>https://bgg.example.com/german-edition.jpg</image>
           <width value="11.7" />
           <length value="11.7" />
           <depth value="2.8" />
@@ -309,6 +312,76 @@ describe('resolveGame', () => {
             ...gameUpcPayload().bgg_info[0],
             confidence: 47,
             version_status: 'suggested',
+          },
+        ],
+      }),
+    );
+
+    expect(await tabletopAdapter.resolve(upc, {})).toBeNull();
+  });
+
+  it('trusts a clear-leading GameUPC candidate below 80% confidence', async () => {
+    routeJson({
+      upc: upc.digits,
+      name: 'Vampire: The Masquerade – CHAPTERS: Exclusive Miniatures',
+      searched_for: 'Vampire: The Masquerade – CHAPTERS: Exclusive Miniatures',
+      bgg_info_status: 'choose_from_bgg_info_or_search',
+      bgg_info: [
+        {
+          id: 392009,
+          name: 'Vampire: The Masquerade – CHAPTERS: Exclusive Miniatures',
+          published: '2023',
+          thumbnail_url: 'https://gameupc.com/assets/img/blank_box_thumb.jpg',
+          image_url: 'https://gameupc.com/assets/img/blank_box.jpg',
+          page_url: 'https://boardgamegeek.com/boardgame/392009',
+          confidence: 66,
+          version_status: 'verified',
+          versions: [{ version_id: 667025, language: 'English', confidence: 99 }],
+        },
+        {
+          id: 242237,
+          name: 'Unstable Unicorns: Kickstarter Exclusive Cards',
+          confidence: 17,
+          version_status: 'verified',
+          versions: [],
+        },
+        {
+          id: 165687,
+          name: 'Super Tooth: Kickstarter Exclusive Cards',
+          confidence: 10,
+          version_status: 'verified',
+          versions: [],
+        },
+      ],
+    });
+
+    const item = await tabletopAdapter.resolve(upc, {});
+
+    expect(item).toMatchObject({
+      title: 'Vampire: The Masquerade – CHAPTERS: Exclusive Miniatures',
+      publishDate: '2023',
+      sourceUrl: 'https://boardgamegeek.com/boardgame/392009',
+    });
+    expect(item?.sourceNote).toContain('66% confidence');
+    // GameUPC's grey placeholder box must not become the cover.
+    expect(item?.coverUrl).toBeUndefined();
+    expect(item?.coverCandidates ?? []).toHaveLength(0);
+  });
+
+  it('rejects a GameUPC candidate that is not clearly ahead of the runner-up', async () => {
+    routeJson(
+      gameUpcPayload({
+        bgg_info_status: 'choose_from_bgg_info_or_search',
+        bgg_info: [
+          {
+            ...gameUpcPayload().bgg_info[0],
+            confidence: 66,
+          },
+          {
+            ...gameUpcPayload().bgg_info[0],
+            id: 456,
+            name: 'Another Game',
+            confidence: 40,
           },
         ],
       }),
@@ -666,6 +739,92 @@ describe('resolveGame', () => {
       playTime: '30-60 min',
       ageGroup: '10+',
     });
+  });
+
+  it('adds the edition covers served with the BGG versions response', async () => {
+    routeJson(gameUpcPayload());
+    routeText({ bgg: bggVersionXml() });
+
+    const item = await tabletopAdapter.resolve(upc, { bggToken: 'token-123' });
+    const urls = (item?.coverCandidates ?? []).map((candidate) => candidate.url);
+
+    expect(urls).toContain('https://bgg.example.com/cover.jpg');
+    expect(urls).toContain('https://bgg.example.com/english-edition.jpg');
+    expect(urls).toContain('https://bgg.example.com/german-edition.jpg');
+    expect(urls).not.toContain('https://bgg.example.com/english-edition-thumb.jpg');
+  });
+
+  it('adds a GameUPC edition cover even without a BGG token', async () => {
+    routeJson(
+      gameUpcPayload({
+        bgg_info: [
+          {
+            ...gameUpcPayload().bgg_info[0],
+            versions: [
+              {
+                version_id: 456,
+                language: 'Spanish',
+                confidence: 99,
+                image_url: 'https://cf.geekdo-images.com/x__small/pic456.jpg',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const item = await tabletopAdapter.resolve(upc, {});
+    const urls = (item?.coverCandidates ?? []).map((candidate) => candidate.url);
+
+    expect(urls).toContain('https://cf.geekdo-images.com/x__small/pic456.jpg');
+  });
+
+  it('matches a lower GameUPC BGG entry by title when the first one is wrong', async () => {
+    routeJson({
+      upc: upc.digits,
+      name: 'Vampire: The Masquerade – Heritage',
+      searched_for: 'Vampire The Masquerade : Chapters',
+      bgg_info_status: 'choose_from_bgg_info_or_search',
+      bgg_info: [
+        {
+          id: 257674,
+          name: 'Vampire: The Masquerade – Heritage',
+          confidence: 29,
+          version_status: 'choose_from_versions',
+          image_url: 'https://cf.geekdo-images.com/heritage/pic257674.jpg',
+          versions: [],
+        },
+        {
+          id: 277025,
+          name: 'Vampire: The Masquerade – Chapters',
+          confidence: 29,
+          version_status: 'choose_from_versions',
+          image_url: 'https://cf.geekdo-images.com/chapters/pic277025.jpg',
+          versions: [
+            {
+              version_id: 680510,
+              language: 'Spanish',
+              image_url: 'https://cf.geekdo-images.com/chapters-es/pic680510.jpg',
+            },
+          ],
+        },
+      ],
+    });
+    routeText({
+      goUpc: goUpcHtml({
+        title: 'Vampire The Masquerade : Chapters',
+        brand: 'Flyos',
+        image: 'https://go-upc.com/chapters-3d.png',
+      }),
+    });
+
+    const item = await tabletopAdapter.resolve(upc, {});
+    const urls = (item?.coverCandidates ?? []).map((candidate) => candidate.url);
+
+    expect(item?.title).toBe('Vampire The Masquerade : Chapters');
+    expect(urls).toContain('https://cf.geekdo-images.com/chapters/pic277025.jpg');
+    expect(urls).toContain('https://cf.geekdo-images.com/chapters-es/pic680510.jpg');
+    expect(urls).not.toContain('https://cf.geekdo-images.com/heritage/pic257674.jpg');
   });
 
   it('strips an existing Bearer prefix from the BGG token', async () => {

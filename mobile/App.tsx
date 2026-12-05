@@ -48,7 +48,11 @@ import {
 } from './src/adapters';
 import type { AdapterSettings, CoverCandidate } from './src/adapters/types';
 import { AdapterSettingsModal } from './src/AdapterSettings';
-import { chooseBestCover } from './src/coverScore';
+import {
+  chooseCoverFromReviews,
+  reviewCoverCandidates,
+  type CoverCandidateReview,
+} from './src/coverScore';
 import { CollectionScreen } from './src/CollectionScreen';
 import { BackButton } from './src/BackButton';
 import { boxKeysFor, boxSizeFromItem, rememberBoxSize } from './src/boxSizes';
@@ -769,6 +773,8 @@ function ScannerScreen({
       <CollectionScreen
         session={session}
         library={library}
+        adapterIds={adapterIds}
+        apiKeys={apiKeys}
         onClose={() => setShowCollection(false)}
         onLogout={onLogout}
       />
@@ -1030,6 +1036,13 @@ function ReviewScreen({
   const insets = useSafeAreaInsets();
   const [draft, setDraft] = useState(initialDraft);
   const [localCover, setLocalCover] = useState<CoverFile | null>(null);
+  const [coverReviews, setCoverReviews] = useState<CoverCandidateReview[]>([]);
+  const [coverChoiceUrl, setCoverChoiceUrl] = useState<string | undefined>(
+    initialDraft.coverUrl,
+  );
+  const [coverReviewing, setCoverReviewing] = useState(
+    Boolean(initialDraft.coverCandidates?.length),
+  );
   const [joinId, setJoinId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1047,27 +1060,50 @@ function ReviewScreen({
     return () => subscription.remove();
   }, [busy, onCancel]);
 
-  // The form is already visible; compare provider images in the background
-  // and swap in a clearly better one without delaying the review.
+  // The form is already visible; score provider images in the background,
+  // swap in a clearly better one, and keep every crop as a switchable option.
   useEffect(() => {
     const { candidates, current } = coverRequest.current;
     if (!candidates?.length) return;
 
     let cancelled = false;
-    void chooseBestCover(candidates, { defaultUrl: current })
-      .then((choice) => {
-        if (cancelled || !choice || coverTouched.current) return;
+    void reviewCoverCandidates(candidates, {
+      defaultUrl: current,
+      maxCandidates: 8,
+      onReview: (review) => {
+        if (cancelled) return;
+        setCoverReviews((existing) =>
+          existing.some((entry) => entry.url === review.url)
+            ? existing
+            : [...existing, review],
+        );
+      },
+    })
+      .then((reviews) => {
+        if (cancelled) return;
+        setCoverReviews(reviews);
+        setCoverReviewing(false);
+        if (coverTouched.current) return;
+
+        const choice = chooseCoverFromReviews(reviews, { defaultUrl: current });
+        if (!choice) return;
         if (choice.remove) {
           setLocalCover(null);
+          setCoverChoiceUrl(undefined);
           setDraft((currentDraft) => ({ ...currentDraft, coverUrl: undefined }));
-        } else if (choice.cover) {
+          return;
+        }
+
+        setCoverChoiceUrl(choice.url);
+        if (choice.cover) {
           setLocalCover(choice.cover);
         } else if (choice.url !== current) {
+          setLocalCover(null);
           setDraft((currentDraft) => ({ ...currentDraft, coverUrl: choice.url }));
         }
       })
       .catch(() => {
-        // Cover scoring is best-effort; keep the provider's default.
+        if (!cancelled) setCoverReviewing(false);
       });
 
     return () => {
@@ -1080,9 +1116,22 @@ function ReviewScreen({
 
   const coverUri = localCover?.uri ?? draft.coverUrl;
   const isGame = draft.itemType === 'boardgame';
+  const showCoverChoices =
+    coverReviews.length > 1 ||
+    (coverReviews.length === 1 && coverChoiceUrl !== coverReviews[0].url);
+
+  const chooseReview = (review: CoverCandidateReview) => {
+    coverTouched.current = true;
+    setCoverChoiceUrl(review.url);
+    if (review.cover) {
+      setLocalCover(review.cover);
+    } else {
+      setLocalCover(null);
+      setDraft((current) => ({ ...current, coverUrl: review.url }));
+    }
+  };
 
   const takePhoto = async () => {
-    coverTouched.current = true;
     try {
       const permission = await ImagePicker.requestCameraPermissionsAsync();
       if (!permission.granted) {
@@ -1095,6 +1144,8 @@ function ReviewScreen({
       });
       if (!result.canceled && result.assets[0]) {
         const asset = result.assets[0];
+        coverTouched.current = true;
+        setCoverChoiceUrl(undefined);
         setLocalCover({
           uri: asset.uri,
           name: 'cover.jpg',
@@ -1210,6 +1261,46 @@ function ReviewScreen({
               <Text style={styles.coverEmptyText}>No cover</Text>
             </View>
           )}
+
+          {showCoverChoices ? (
+            <View style={styles.reviewCoverChoicesWrap}>
+              <Text style={styles.reviewCoverChoicesLabel}>Other covers found</Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.reviewCoverChoices}
+              >
+                {coverReviews.map((review) => {
+                  const active = coverChoiceUrl === review.url;
+                  return (
+                    <Pressable
+                      key={review.url}
+                      onPress={() => chooseReview(review)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Use cover from ${review.source}`}
+                      accessibilityState={{ selected: active }}
+                      style={[
+                        styles.reviewCoverChoice,
+                        active && styles.reviewCoverChoiceActive,
+                      ]}
+                    >
+                      <Image
+                        source={{ uri: review.previewUrl }}
+                        style={styles.reviewCoverChoiceImage}
+                        resizeMode="cover"
+                      />
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          ) : coverReviewing ? (
+            <View style={styles.reviewCoverLoading}>
+              <ActivityIndicator color={colors.accent} size="small" />
+              <Text style={styles.reviewCoverLoadingText}>Comparing covers…</Text>
+            </View>
+          ) : null}
+
           <PrimaryButton
             label="Take cover photo"
             variant="ghost"
@@ -2131,6 +2222,50 @@ const styles = StyleSheet.create({
     height: 205,
     borderRadius: radius.md,
     backgroundColor: colors.panelAlt,
+  },
+  reviewCoverChoicesWrap: {
+    alignSelf: 'stretch',
+    gap: 6,
+    marginTop: 2,
+  },
+  reviewCoverChoicesLabel: {
+    color: colors.muted,
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 1,
+    textAlign: 'center',
+    textTransform: 'uppercase',
+  },
+  reviewCoverChoices: {
+    gap: 8,
+    paddingHorizontal: 4,
+    paddingVertical: 2,
+  },
+  reviewCoverChoice: {
+    width: 58,
+    height: 76,
+    borderRadius: radius.sm,
+    overflow: 'hidden',
+    borderWidth: 2,
+    borderColor: colors.border,
+    backgroundColor: colors.panelAlt,
+  },
+  reviewCoverChoiceActive: {
+    borderColor: colors.accent,
+  },
+  reviewCoverChoiceImage: {
+    width: '100%',
+    height: '100%',
+  },
+  reviewCoverLoading: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 4,
+  },
+  reviewCoverLoadingText: {
+    color: colors.muted,
+    fontSize: 11,
   },
   reviewSource: {
     color: colors.muted,

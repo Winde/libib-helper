@@ -4,6 +4,8 @@ import type { BoxSize } from './boxSizes';
 /** A Libib item reduced to the fields the collection views can sort and group by. */
 export interface CollectionItem {
   id: string;
+  /** Libib's per-account item id, used when uploading a replacement cover. */
+  joinId?: string;
   title: string;
   creators: string;
   publisher: string;
@@ -348,8 +350,11 @@ export function normalizeCollectionItems(raw: unknown[]): CollectionItem[] {
     if (seen.has(id)) return;
     seen.add(id);
 
+    const joinId = textOf(pick(source, ['join_id', 'joinId']));
+
     const item: CollectionItem = {
       id,
+      joinId: joinId || undefined,
       title,
       creators: textField(source, [
         'creators',

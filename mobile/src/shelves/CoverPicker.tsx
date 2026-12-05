@@ -1,0 +1,483 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Image,
+  Modal,
+  Pressable,
+  ScrollView,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as ImagePicker from 'expo-image-picker';
+import { File, Paths } from 'expo-file-system';
+import { LibibError, uploadCover, type CoverFile, type LibibSession } from '../libib';
+import type { AdapterSettings, CoverCandidate } from '../adapters/types';
+import type { CollectionItem } from '../collection';
+import {
+  prepareLocalCover,
+  reviewCoverCandidates,
+  type CoverCandidateReview,
+  type LocalCoverReview,
+} from '../coverScore';
+import { BackButton } from '../BackButton';
+import { itemBarcode, itemCoverCandidates } from './coverCandidates';
+import { room } from './look';
+import { styles } from './styles';
+
+async function downloadRemoteCover(url: string): Promise<CoverFile | null> {
+  try {
+    const match = url.match(/\.(jpe?g|jfif|png|webp|gif)(?:\?|$)/i);
+    const extension = (match?.[1] ?? 'jpg').toLowerCase();
+    const safeExtension = extension === 'jfif' ? 'jpg' : extension;
+    const name = `libib-cover-${Date.now()}.${safeExtension}`;
+    const destination = new File(Paths.cache, name);
+    await File.downloadFileAsync(url, destination);
+    const type =
+      safeExtension === 'webp'
+        ? 'image/webp'
+        : safeExtension === 'png'
+          ? 'image/png'
+          : safeExtension === 'gif'
+            ? 'image/gif'
+            : 'image/jpeg';
+    return { uri: destination.uri, name, type };
+  } catch {
+    return null;
+  }
+}
+
+function assetName(asset: ImagePicker.ImagePickerAsset): string {
+  if (asset.fileName) return asset.fileName;
+  const extension = asset.mimeType?.split('/')[1] ?? 'jpg';
+  return `cover-${Date.now()}.${extension === 'jpeg' ? 'jpg' : extension}`;
+}
+
+export function CoverPicker({
+  item,
+  session,
+  adapterIds,
+  apiKeys,
+  libraryTitle,
+  onClose,
+  onUploaded,
+  onLogout,
+}: {
+  item: CollectionItem;
+  session: LibibSession;
+  adapterIds?: string[];
+  apiKeys?: AdapterSettings;
+  libraryTitle?: string;
+  onClose: () => void;
+  onUploaded: (coverUrl: string) => void;
+  onLogout: () => void;
+}) {
+  const insets = useSafeAreaInsets();
+  const window = useWindowDimensions();
+  const [candidates, setCandidates] = useState<CoverCandidate[]>([]);
+  const [reviews, setReviews] = useState<Record<string, CoverCandidateReview>>({});
+  const [selectedUrl, setSelectedUrl] = useState<string | undefined>(item.coverUrl);
+  const [local, setLocal] = useState<LocalCoverReview | null>(null);
+  const [localSelected, setLocalSelected] = useState(false);
+  const [searching, setSearching] = useState(true);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+
+    itemCoverCandidates(item, {
+      adapterIds,
+      settings: apiKeys,
+      libraryTitle,
+      limit: 8,
+    })
+      .then((next) => {
+        if (!active) return;
+        setCandidates(next);
+        setSearching(false);
+        if (next.some((candidate) => candidate.url === item.coverUrl)) {
+          setSelectedUrl(item.coverUrl);
+        } else if (next[0]) {
+          setSelectedUrl(next[0].url);
+        }
+        if (!next.length) return;
+
+        void reviewCoverCandidates(next, {
+          defaultUrl: item.coverUrl,
+          maxCandidates: 8,
+          onReview: (review) => {
+            if (!active) return;
+            setReviews((current) => ({ ...current, [review.url]: review }));
+          },
+        }).catch(() => {
+          // The original URLs remain selectable even when scoring fails.
+        });
+      })
+      .catch(() => {
+        if (!active) return;
+        setSearching(false);
+        setSearchError('The adapters could not be reached right now.');
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [adapterIds, apiKeys, item, libraryTitle]);
+
+  const knownIdentifier = useMemo(() => Boolean(itemBarcode(item)), [item]);
+  const selectedReview =
+    !localSelected && selectedUrl ? reviews[selectedUrl] : undefined;
+  const previewUrl = localSelected
+    ? local?.previewUrl
+    : selectedReview?.previewUrl ?? selectedUrl;
+  const selectedCover = localSelected ? local?.cover : selectedReview?.cover;
+  const analysis = localSelected ? local?.analysis : selectedReview?.analysis;
+
+  const isGame = item.itemType === 'boardgame';
+  const previewAspect = Math.max(
+    0.45,
+    Math.min(2.2, analysis?.aspect ?? (isGame ? 1 : 0.68)),
+  );
+  const maxPreviewWidth = Math.min(window.width - 64, 264);
+  const maxPreviewHeight = Math.min(window.height * 0.44, 390);
+  let previewWidth = maxPreviewWidth;
+  let previewHeight = previewWidth / previewAspect;
+  if (previewHeight > maxPreviewHeight) {
+    previewHeight = maxPreviewHeight;
+    previewWidth = previewHeight * previewAspect;
+  }
+
+  const prepareAsset = async (asset: ImagePicker.ImagePickerAsset) => {
+    setPreparing(true);
+    setError(null);
+    try {
+      const prepared = await prepareLocalCover(asset.uri, {
+        fileSize: asset.fileSize,
+        name: assetName(asset),
+        type: asset.mimeType ?? undefined,
+      });
+      if (!prepared) {
+        setError('That image could not be read. Try another one.');
+        return;
+      }
+      setLocal(prepared);
+      setLocalSelected(true);
+    } finally {
+      setPreparing(false);
+    }
+  };
+
+  const pickImage = async () => {
+    setError(null);
+    try {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        setError('Photo library permission is needed to choose an image.');
+        return;
+      }
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        quality: 0.9,
+      });
+      if (!result.canceled && result.assets[0]) {
+        await prepareAsset(result.assets[0]);
+      }
+    } catch (nextError) {
+      setError(
+        nextError instanceof Error ? nextError.message : 'Could not open the photo library.',
+      );
+    }
+  };
+
+  const takePhoto = async () => {
+    setError(null);
+    try {
+      const permission = await ImagePicker.requestCameraPermissionsAsync();
+      if (!permission.granted) {
+        setError('Camera permission is needed to take a cover photo.');
+        return;
+      }
+      const result = await ImagePicker.launchCameraAsync({
+        mediaTypes: ['images'],
+        quality: 0.9,
+      });
+      if (!result.canceled && result.assets[0]) {
+        await prepareAsset(result.assets[0]);
+      }
+    } catch (nextError) {
+      setError(
+        nextError instanceof Error ? nextError.message : 'Could not open the camera.',
+      );
+    }
+  };
+
+  const submitCover = async () => {
+    if (uploading) return;
+    const joinId = item.joinId ?? item.id;
+    if (!joinId) {
+      setError('This item has no Libib id, so its cover cannot be replaced.');
+      return;
+    }
+
+    setUploading(true);
+    setError(null);
+    try {
+      let cover = selectedCover;
+      if (!cover && previewUrl) {
+        if (/^https?:\/\//i.test(previewUrl)) {
+          cover = (await downloadRemoteCover(previewUrl)) ?? undefined;
+        } else {
+          cover = {
+            uri: previewUrl,
+            name: `libib-cover-${Date.now()}.jpg`,
+            type: 'image/jpeg',
+          };
+        }
+      }
+      if (!cover) {
+        setError('Choose an image before replacing the cover.');
+        return;
+      }
+
+      await uploadCover(session, joinId, cover);
+      onUploaded(cover.uri);
+    } catch (nextError) {
+      if (nextError instanceof LibibError && nextError.outcome === 'logout') {
+        onLogout();
+        return;
+      }
+      setError(
+        nextError instanceof Error ? nextError.message : 'The cover could not be uploaded.',
+      );
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const statusText = preparing
+    ? 'Preparing your image and checking the crop…'
+    : searching
+      ? 'Looking through your adapters for this item…'
+      : searchError
+        ? searchError
+        : localSelected
+          ? local
+            ? 'Your image, auto-cropped to the cover.'
+            : 'Your image is being prepared.'
+          : selectedReview
+            ? selectedReview.analysis.crop
+              ? 'Auto-cropped to remove the padding.'
+              : 'Already a clean rectangle. No crop needed.'
+            : selectedUrl && candidates.length
+              ? 'Preparing a preview…'
+              : knownIdentifier
+                ? 'No adapter covers found. Add an image from your device.'
+                : 'Libib has no ISBN or UPC for this item, so adapters cannot look one up.';
+
+  const canUse = Boolean(selectedCover || previewUrl) && !uploading && !preparing;
+  const candidateCount = candidates.length;
+  const tileWidth = isGame ? 84 : 68;
+  const tileHeight = isGame ? 84 : 96;
+
+  return (
+    <Modal visible animationType="slide" onRequestClose={onClose}>
+      <View style={styles.coverPickerScreen}>
+        <LinearGradient
+          colors={[room.top, room.middle, room.bottom]}
+          style={styles.coverPickerBackdrop}
+          pointerEvents="none"
+        />
+        <View style={[styles.coverPickerHeader, { paddingTop: insets.top + 10 }]}>
+          <BackButton
+            label="Details"
+            tone="brass"
+            accessibilityLabel="Back to the item details"
+            onPress={onClose}
+          />
+          <View style={styles.coverPickerHeading}>
+            <Text style={styles.coverPickerKicker}>CHANGE COVER</Text>
+            <Text style={styles.coverPickerTitle} numberOfLines={2}>
+              {item.title}
+            </Text>
+          </View>
+        </View>
+
+        <ScrollView
+          contentContainerStyle={[
+            styles.coverPickerContent,
+            { paddingBottom: insets.bottom + 28 },
+          ]}
+          showsVerticalScrollIndicator={false}
+        >
+          <View style={styles.coverPickerStage}>
+            <View
+              style={[
+                styles.coverPickerPreview,
+                { width: previewWidth, height: previewHeight },
+              ]}
+            >
+              {previewUrl ? (
+                <Image
+                  source={{ uri: previewUrl }}
+                  style={{ width: previewWidth, height: previewHeight }}
+                  resizeMode="cover"
+                />
+              ) : (
+                <View style={styles.coverPickerEmptyPreview}>
+                  <Text style={styles.coverPickerEmptyPreviewText}>No cover yet</Text>
+                </View>
+              )}
+              {analysis?.crop ? (
+                <View pointerEvents="none" style={styles.coverPickerBadge}>
+                  <Text style={styles.coverPickerBadgeText}>AUTO-CROPPED</Text>
+                </View>
+              ) : null}
+              {!localSelected && selectedUrl && selectedUrl === item.coverUrl ? (
+                <View
+                  pointerEvents="none"
+                  style={[styles.coverPickerBadge, styles.coverPickerBadgeCurrent]}
+                >
+                  <Text style={styles.coverPickerBadgeText}>CURRENT</Text>
+                </View>
+              ) : null}
+            </View>
+          </View>
+
+          <View style={styles.coverPickerStatus}>
+            {searching || preparing ? (
+              <ActivityIndicator color={room.brass} size="small" />
+            ) : null}
+            <Text style={styles.coverPickerStatusText}>{statusText}</Text>
+          </View>
+
+          <View style={styles.coverPickerSection}>
+            <Text style={styles.coverPickerSectionTitle}>
+              {searching
+                ? 'Adapter images'
+                : candidateCount
+                  ? `${candidateCount} images found`
+                  : 'Adapter images'}
+            </Text>
+            {candidateCount ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.coverPickerTiles}
+              >
+                {local ? (
+                  <Pressable
+                    onPress={() => setLocalSelected(true)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Use your own image"
+                    accessibilityState={{ selected: localSelected }}
+                    style={[
+                      styles.coverPickTile,
+                      { width: tileWidth, height: tileHeight },
+                      localSelected && styles.coverPickTileActive,
+                    ]}
+                  >
+                    <Image
+                      source={{ uri: local.previewUrl }}
+                      style={styles.coverPickTileImage}
+                      resizeMode="cover"
+                    />
+                    <View style={styles.coverPickTileBadge}>
+                      <Text style={styles.coverPickTileBadgeText}>YOURS</Text>
+                    </View>
+                  </Pressable>
+                ) : null}
+                {candidates.map((candidate) => {
+                  const review = reviews[candidate.url];
+                  const active = !localSelected && selectedUrl === candidate.url;
+                  return (
+                    <Pressable
+                      key={candidate.url}
+                      onPress={() => {
+                        setLocalSelected(false);
+                        setSelectedUrl(candidate.url);
+                        setError(null);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Use cover from ${candidate.source}`}
+                      accessibilityState={{ selected: active }}
+                      style={[
+                        styles.coverPickTile,
+                        { width: tileWidth, height: tileHeight },
+                        active && styles.coverPickTileActive,
+                      ]}
+                    >
+                      <Image
+                        source={{ uri: review?.previewUrl ?? candidate.url }}
+                        style={styles.coverPickTileImage}
+                        resizeMode="cover"
+                      />
+                      {candidate.url === item.coverUrl ? (
+                        <View style={styles.coverPickTileBadge}>
+                          <Text style={styles.coverPickTileBadgeText}>NOW</Text>
+                        </View>
+                      ) : null}
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            ) : null}
+          </View>
+
+          <View style={styles.coverPickerActions}>
+            <Pressable
+              onPress={() => void pickImage()}
+              disabled={preparing || uploading}
+              accessibilityRole="button"
+              style={({ pressed }) => [
+                styles.coverPickerButton,
+                (preparing || uploading) && styles.coverPickerButtonDisabled,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={styles.coverPickerButtonText}>Upload image</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => void takePhoto()}
+              disabled={preparing || uploading}
+              accessibilityRole="button"
+              style={({ pressed }) => [
+                styles.coverPickerButton,
+                (preparing || uploading) && styles.coverPickerButtonDisabled,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={styles.coverPickerButtonText}>Take photo</Text>
+            </Pressable>
+          </View>
+
+          {error ? <Text style={styles.coverPickerError}>{error}</Text> : null}
+
+          <Pressable
+            onPress={() => void submitCover()}
+            disabled={!canUse}
+            accessibilityRole="button"
+            accessibilityLabel="Use this cover"
+            style={({ pressed }) => [
+              styles.coverPickerSubmit,
+              !canUse && styles.coverPickerButtonDisabled,
+              pressed && canUse && styles.pressed,
+            ]}
+          >
+            {uploading ? (
+              <ActivityIndicator color={room.brassInk} />
+            ) : (
+              <Text style={styles.coverPickerSubmitText}>
+                {localSelected ? 'Upload this image' : 'Use this cover'}
+              </Text>
+            )}
+          </Pressable>
+        </ScrollView>
+      </View>
+    </Modal>
+  );
+}

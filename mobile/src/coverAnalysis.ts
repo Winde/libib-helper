@@ -10,6 +10,8 @@ export interface CoverAnalysis {
   score: number;
   fullBleed: boolean;
   flat: boolean;
+  /** The source has an alpha channel and transparent pixels were rendered black. */
+  transparent: boolean;
   width: number;
   height: number;
   background: [number, number, number];
@@ -20,6 +22,77 @@ export interface CoverAnalysis {
   cornerMin: number;
   aspect: number;
   margins: { left: number; right: number; top: number; bottom: number };
+}
+
+/**
+ * True when the image file itself carries an alpha channel (PNG colour types
+ * with alpha / tRNS, or an alpha WebP). ImageManipulator saves thumbnails as
+ * JPEG, so transparent pixels become black and the silhouette analysis would
+ * otherwise mistake a cut-out 3D box for a flat cover.
+ */
+export function imageHasAlpha(bytes: Uint8Array | Uint8ClampedArray): boolean {
+  if (!bytes || bytes.length < 32) return false;
+
+  // PNG signature; colour type lives in IHDR.
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    const colorType = bytes[25];
+    if (colorType === 4 || colorType === 6) return true;
+
+    // Palette images can carry transparency in a tRNS chunk.
+    let offset = 8;
+    while (offset + 8 <= bytes.length) {
+      const length =
+        ((bytes[offset] << 24) |
+          (bytes[offset + 1] << 16) |
+          (bytes[offset + 2] << 8) |
+          bytes[offset + 3]) >>>
+        0;
+      const type = String.fromCharCode(
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+      );
+      if (type === 'tRNS') return true;
+      if (type === 'IDAT' || type === 'IEND') break;
+      const next = offset + 12 + length;
+      if (next <= offset || next > bytes.length) break;
+      offset = next;
+    }
+    return false;
+  }
+
+  // WebP (RIFF container).
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    const fourcc = String.fromCharCode(
+      bytes[12],
+      bytes[13],
+      bytes[14],
+      bytes[15],
+    );
+    if (fourcc === 'VP8X') return (bytes[20] & 0x10) !== 0;
+    if (fourcc === 'VP8L') {
+      const bits =
+        bytes[21] | (bytes[22] << 8) | (bytes[23] << 16) | (bytes[24] << 24);
+      return ((bits >>> 28) & 1) === 1;
+    }
+  }
+
+  return false;
 }
 
 export function clamp(value: number, min: number, max: number): number {
@@ -51,13 +124,36 @@ export function analyzeCover(
   width: number,
   height: number,
   fileBytes = 0,
+  sourceHasAlpha = false,
 ): CoverAnalysis {
   const imageAspect = width / height;
-  const fullBleed = (): CoverAnalysis => ({
-    // Full-bleed art is fine, but a wide banner is not a cover.
-    score: imageAspect < 0.52 || imageAspect > 1.2 ? 34 : 82,
+  const fullBleed = (score?: number): CoverAnalysis => ({
+    // Full-bleed art is fine, but a wide banner is not a cover. Board game
+    // fronts are often landscape, so only clear banners are penalised here;
+    // isBanner() in the scorer applies the final cut.
+    score: score ?? (imageAspect < 0.45 || imageAspect > 1.8 ? 34 : 82),
     fullBleed: true,
     flat: false,
+    transparent: false,
+    width,
+    height,
+    background: [0, 0, 0],
+    bbox: { x: 0, y: 0, width: 1, height: 1 },
+    fill: 1,
+    straight: 1,
+    cornerMin: 1,
+    aspect: imageAspect,
+    margins: { left: 0, right: 0, top: 0, bottom: 0 },
+  });
+  const transparentCover = (): CoverAnalysis => ({
+    // We cannot measure a silhouette with transparent pixels flattened to
+    // black, but the image is clearly a real product asset. Rate it as a
+    // plausible cover so it is kept, never as a flat cover so a proper front
+    // cover still wins.
+    score: imageAspect < 0.45 || imageAspect > 1.8 ? 30 : 62,
+    fullBleed: false,
+    flat: false,
+    transparent: true,
     width,
     height,
     background: [0, 0, 0],
@@ -70,26 +166,23 @@ export function analyzeCover(
   });
 
   if (width < 8 || height < 8) {
-    return { ...fullBleed(), score: 0 };
+    return fullBleed(0);
   }
 
-  const patch = Math.max(2, Math.round(Math.min(width, height) * 0.04));
+  // A thin perimeter ring is the product-shot backdrop. Large corner patches
+  // include the box itself when it nearly fills the frame (a 3D render on
+  // white), which used to make the whole image look full bleed.
+  const ring = 2;
   const cornerPixels: [number, number, number][] = [];
-  for (let y = 0; y < patch; y += 1) {
-    for (let x = 0; x < patch; x += 1) {
-      const offsets = [
-        (y * width + x) * 4,
-        (y * width + (width - 1 - x)) * 4,
-        ((height - 1 - y) * width + x) * 4,
-        ((height - 1 - y) * width + (width - 1 - x)) * 4,
-      ];
-      for (const offset of offsets) {
-        cornerPixels.push([
-          channelAt(data, offset),
-          channelAt(data, offset + 1),
-          channelAt(data, offset + 2),
-        ]);
-      }
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (x >= ring && x < width - ring && y >= ring && y < height - ring) continue;
+      const offset = (y * width + x) * 4;
+      cornerPixels.push([
+        channelAt(data, offset),
+        channelAt(data, offset + 1),
+        channelAt(data, offset + 2),
+      ]);
     }
   }
 
@@ -108,13 +201,23 @@ export function analyzeCover(
       ),
     )
     .sort((a, b) => a - b);
-  const backgroundSpread = spread[Math.min(spread.length - 1, Math.floor(spread.length * 0.95))];
+  const backgroundLuma =
+    (background[0] + background[1] + background[2]) / 3;
 
-  // No stable background: a normal full-bleed cover (or a photo). Do not
-  // punish it; there is no white padding to remove.
-  if (backgroundSpread > 26) return fullBleed();
+  // Transparent pixels were flattened to black by the JPEG thumbnail. There
+  // is no usable backdrop to measure, so score it conservatively instead of
+  // treating the black margin (or a semi-transparent shadow) as a crop box.
+  if (sourceHasAlpha && backgroundLuma < 24) return transparentCover();
 
-  const threshold = Math.max(22, backgroundSpread * 2.5);
+  const near = spread.filter((value) => value <= 26).length / spread.length;
+  // Only a bright, mostly-uniform border is a product-shot backdrop. Dark or
+  // busy borders belong to the artwork itself, so treat them as full bleed.
+  if (near < 0.5 || backgroundLuma < 190) return fullBleed();
+
+  const threshold = Math.max(
+    22,
+    spread[Math.floor(spread.length * 0.6)] * 2.5,
+  );
   const backgroundMask = new Uint8Array(width * height);
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
@@ -175,6 +278,7 @@ export function analyzeCover(
   }
 
   const solid = new Uint8Array(width * height);
+  let exteriorCount = 0;
   let rawMinX = width;
   let rawMaxX = -1;
   let rawMinY = height;
@@ -182,7 +286,10 @@ export function analyzeCover(
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       const index = y * width + x;
-      if (exterior[index]) continue;
+      if (exterior[index]) {
+        exteriorCount += 1;
+        continue;
+      }
       solid[index] = 1;
       if (x < rawMinX) rawMinX = x;
       if (x > rawMaxX) rawMaxX = x;
@@ -192,8 +299,12 @@ export function analyzeCover(
   }
 
   if (rawMaxX < rawMinX || rawMaxY < rawMinY) {
-    return { ...fullBleed(), score: 0 };
+    return fullBleed(0);
   }
+
+  // A white cover whose only content is text can make the flood fill eat
+  // almost the whole image. That is not a product shot: keep it full bleed.
+  if (exteriorCount > width * height * 0.95) return fullBleed();
 
   // A few stray pixels (anti-aliasing, a shadow, a JPEG artifact) must not
   // define the crop box. Trim rows/columns that are less than 2% covered.
@@ -221,7 +332,7 @@ export function analyzeCover(
   while (maxX >= minX && colCounts[maxX - rawMinX] < colThreshold) maxX -= 1;
 
   if (maxX < minX || maxY < minY) {
-    return { ...fullBleed(), score: 0 };
+    return fullBleed(0);
   }
 
   const boxWidth = maxX - minX + 1;
@@ -341,6 +452,7 @@ export function analyzeCover(
     score,
     fullBleed: false,
     flat,
+    transparent: false,
     width,
     height,
     background,

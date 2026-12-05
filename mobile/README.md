@@ -21,14 +21,14 @@ Tap **Shelf** in the scanner top bar. The app pages through `/app/get-items/` an
 - **Shelves** — cover art grouped into letter, creator, publisher, language, year, type or tag shelves, with a library-style wooden plank under each row.
 - **Index** — a compact, scannable list with small covers, publisher/year and language badges.
 
-The arrange chips regroup the whole collection instantly; covers with no image get a generated cloth-bound cover using the title, creator and item type. Tapping a cover or row opens its card with publisher, language, year, series, identifiers, tags, description and notes. Sorting and grouping happen on-device after the collection is loaded, so dimensions Libib does not expose as sort keys still work.
+The arrange chips regroup the whole collection instantly; covers with no image get a generated cloth-bound cover using the title, creator and item type. Tapping a cover or row opens its card with publisher, language, year, series, identifiers, tags, description and notes. Tap the cover on that card to open the cover chooser: it asks the collection's adapters for every image they can find, previews each with the same auto-crop, and accepts an image from the photo library or the camera before uploading it back to Libib. Sorting and grouping happen on-device after the collection is loaded, so dimensions Libib does not expose as sort keys still work.
 
 ## Lookup adapters
 
 Adapters are enabled and ordered **per collection**. Open **Adapters** on a collection or tap **Lookup** in the scanner top bar.
 
 - `rpg` — `src/adapters/rpg.ts`, wraps the existing enrichment pipeline in `src/enrichment.ts`. It accepts ISBN-10/ISBN-13, uses the Spanish ISBN shortcut, Open Library / Google Books and RPG retailers, and merges candidates by source quality.
-- `tabletop` — `src/adapters/tabletop.ts`. It accepts UPC-A and non-ISBN EAN-13, resolves the UPC through GameUPC and Go-UPC, optionally enriches from BoardGameGeek with a token, and falls back to board game retailers. GameUPC suggestions below 80% confidence are not trusted blindly: a direct Go-UPC record or an exact-barcode shop page wins.
+- `tabletop` — `src/adapters/tabletop.ts`. It accepts UPC-A and non-ISBN EAN-13, resolves the UPC through GameUPC and Go-UPC, optionally enriches from BoardGameGeek with a token, and falls back to board game retailers. GameUPC suggestions below 80% confidence are not trusted blindly: a direct Go-UPC record or an exact-barcode shop page wins, and a low-confidence candidate is used only when it is at least 50% and clearly ahead of the runner-up (twice its confidence). Such a match pre-fills the review form with a confidence caveat.
 
 The ordered list is stored in AsyncStorage under `libib.adapters.v1`, keyed by Libib collection id. A collection with no stored list gets a suggestion based on its title (`board game` / `tabletop` → tabletop, otherwise RPG). API keys live in SecureStore under `libib.api-keys.v1`.
 
@@ -43,7 +43,7 @@ Providers differ in completeness, not just precedence, so `resolveWithAdapters` 
 - Missing fields are filled from later adapters. Existing values are kept, except that a placeholder cover (`fachada`, `logo`, `pixel_gris`, …) or a short/boilerplate description can be replaced by a better one.
 - Language is only taken when a provider states it; there is still no collection-language fallback.
 - The review form lists every contributing source, and the Libib notes record the anchor plus any additional sources.
-- Cover candidates are kept alongside the chosen URL for both pipelines: the tabletop adapter collects them from its providers, and `src/enrichment.ts` collects the primary cover from each ISBN/web provider. After the review form is visible, `src/coverScore.ts` compares a few candidates and `src/coverAnalysis.ts` scores the silhouette: flat, rectangular art beats a 3D box render, product photo or banner, and its white padding is cropped. Watermarked covers from `todostuslibros` are deprioritised, and placeholder/UI images are skipped. Provider-specific URL rules (for example Devir's `-frontflat`) live in `src/adapters/retailerCovers.ts`; the generic candidate helpers in `src/adapters/covers.ts` do not know shop naming conventions.
+- Cover candidates are kept alongside the chosen URL for both pipelines: the tabletop adapter collects them from its providers, and `src/enrichment.ts` collects the primary cover from each ISBN/web provider. After the review form is visible, `src/coverScore.ts` compares a few candidates and `src/coverAnalysis.ts` scores the silhouette: flat, rectangular art beats a 3D box render, product photo or banner, and its white padding is cropped. Landscape board-game fronts (up to about 1.8:1) count as covers rather than banners. BoardGameGeek's per-edition images and GameUPC's edition image URLs join the pool, so the flat front of the scanned printing can beat the game's representative 3D box. A transparent PNG/WebP cut-out is scored conservatively and saved as PNG instead of being flattened to black and discarded. Watermarked covers from `todostuslibros` are deprioritised, and placeholder/UI images are skipped. The same scored crops appear in a strip below the proposed cover before adding an item, so the best-looking one can be chosen by hand. Provider-specific URL rules (for example Devir's `-frontflat`) live in `src/adapters/retailerCovers.ts`; the generic candidate helpers in `src/adapters/covers.ts` do not know shop naming conventions.
 
 Cost is controlled inside the RPG pipeline (`src/enrichment.ts`): one direct provider plus Open Library run in parallel; the web search runs only when that result lacks a retailer-quality cover or core fields, with bounded page fetches and timeouts. Results are cached for ~30 days when complete and ~24 hours when incomplete, so repeat scans spend no requests.
 
@@ -51,7 +51,7 @@ Cost is controlled inside the RPG pipeline (`src/enrichment.ts`): one direct pro
 
 - **GameUPC** works with its public test key; a personal key can be pasted in the same dialog.
 - **Go-UPC** needs no key and is the fallback that identifies Spanish EANs such as Devir's *Quest* (`8436607941569`).
-- **BoardGameGeek** requires a registered application token (`https://boardgamegeek.com/applications`). With a token the adapter fills designers, publishers, player count, play time and minimum age. Without it, GameUPC/Go-UPC still supply title, year, cover and description where available, and shops can supply description/price.
+- **BoardGameGeek** requires a registered application token (`https://boardgamegeek.com/applications`). With a token the adapter fills designers, publishers, player count, play time, minimum age and the high-resolution per-edition box art. Without it, GameUPC/Go-UPC still supply title, year, cover and description where available, and shops can supply description/price.
 
 
 ## Run on a phone (no build)
@@ -148,7 +148,9 @@ Upload the resulting `.aab` to Play Console → Internal testing.
 - `8436017222593` (Carcassonne) — GameUPC identifies it; without a BGG token or barcode API, metadata may be partial.
 - `8415001033018` (No Time for Heroes) — GameUPC matches at 93%; without a BGG token, title/year/cover still fill.
 - `222222222224` (Tiny Towns) — GameUPC suggests a match with lower confidence; the review form should show the caveat in Notes.
+- `628942124853` (Vampire: The Masquerade – CHAPTERS: Exclusive Miniatures) — GameUPC is not "verified" but ranks the right game first at 66% against a 17% runner-up; the clear-leader rule pre-fills the title and notes the confidence.
 - `333333333331` — GameUPC and Go-UPC miss; without a retailer hit the app should fall back to manual entry rather than accept an unrelated search result.
+- `XPLVTMDEL000000000` (Teburu: Vampire: The Masquerade – Milan Uprising, Deluxe box) — a factory-internal Code 128 label, not a retail barcode. No lookup source knows it; the app reports that the code is not an ISBN/UPC and manual entry or the retail EAN (`4250231741128`) is the way in.
 
 ## Tags
 
@@ -176,8 +178,9 @@ Spanish ISBNs (`978-84`) are looked up directly on `todostuslibros.com` before t
 - `src/enrichment.ts` — RPG ISBN → quality-merged multi-source enrichment
 - `src/adapters/` — per-collection lookup adapters, registry, neutral item type
 - `src/AdapterSettings.tsx` — per-collection adapter order and API keys
-- `src/CollectionScreen.tsx` — cover shelves / index browser for a collection
-- `src/collection.ts` — item normalization, sort dimensions, grouping and stats
+- `src/CollectionScreen.tsx` - cover shelves / index browser for a collection
+- `src/shelves/` - shelf rendering, item detail and the cover chooser
+- `src/collection.ts` - item normalization, sort dimensions, grouping and stats
 - `src/isbn.ts` — ISBN/UPC normalization and checksums
 - `src/lookup.ts` — Open Library / Google Books helper
 - `src/storage.ts` — SecureStore + AsyncStorage, including adapter config and keys

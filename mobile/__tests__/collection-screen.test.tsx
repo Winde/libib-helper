@@ -22,6 +22,14 @@ jest.mock('../src/libib', () => {
   };
 });
 
+jest.mock('../src/shelves/coverCandidates', () => {
+  const actual = jest.requireActual('../src/shelves/coverCandidates');
+  return {
+    ...actual,
+    itemCoverCandidates: jest.fn(async () => []),
+  };
+});
+
 import type { ComponentProps } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
@@ -200,6 +208,25 @@ describe('CollectionScreen loading and shelves', () => {
 
     await fireEvent.press(screen.getByText('Close'));
     await waitFor(() => expect(screen.queryByText('FROM THE SHELF')).toBeNull());
+  });
+
+  it('opens the cover picker from the item image', async () => {
+    await renderScreen();
+    await screen.findByText('YOUR LIBRARY');
+    await fireEvent.press(screen.getByText('Index'));
+    await fireEvent.press(screen.getAllByText('Alpha')[0]);
+
+    expect(await screen.findByText('FROM THE SHELF')).toBeTruthy();
+
+    await fireEvent.press(screen.getByLabelText('Change cover image'));
+
+    expect(await screen.findByText('CHANGE COVER')).toBeTruthy();
+    expect(screen.getByText('Upload image')).toBeTruthy();
+    expect(screen.getByText('Take photo')).toBeTruthy();
+
+    await fireEvent.press(screen.getByLabelText('Back to the item details'));
+    await waitFor(() => expect(screen.queryByText('CHANGE COVER')).toBeNull());
+    expect(screen.getByText('FROM THE SHELF')).toBeTruthy();
   });
 
   it('shows a game card without optional facts', async () => {

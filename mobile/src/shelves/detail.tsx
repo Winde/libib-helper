@@ -12,10 +12,12 @@ export function ItemDetail({
   item,
   kind,
   onClose,
+  onCoverPress,
 }: {
   item: CollectionItem | null;
   kind: ShelfKind;
   onClose: () => void;
+  onCoverPress?: () => void;
 }) {
   const insets = useSafeAreaInsets();
   if (!item) return null;
@@ -69,7 +71,17 @@ export function ItemDetail({
             showsVerticalScrollIndicator={false}
           >
             <View style={styles.detailTop}>
-              <View style={[styles.detailCover, isGame && styles.detailCoverGame]}>
+              <Pressable
+                onPress={onCoverPress}
+                disabled={!onCoverPress}
+                accessibilityRole={onCoverPress ? 'button' : undefined}
+                accessibilityLabel={onCoverPress ? 'Change cover image' : undefined}
+                style={({ pressed }) => [
+                  styles.detailCover,
+                  isGame && styles.detailCoverGame,
+                  pressed && onCoverPress ? styles.pressed : null,
+                ]}
+              >
                 {isGame ? (
                   <>
                     <LinearGradient
@@ -84,8 +96,15 @@ export function ItemDetail({
                   {isGame ? (
                     <View pointerEvents="none" style={styles.detailGameLid} />
                   ) : null}
+                  {onCoverPress ? (
+                    <View pointerEvents="none" style={styles.detailCoverEdit}>
+                      <View style={styles.detailCoverEditPill}>
+                        <Text style={styles.detailCoverEditText}>Change</Text>
+                      </View>
+                    </View>
+                  ) : null}
                 </View>
-              </View>
+              </Pressable>
               <View style={styles.detailHeadline}>
                 <Text style={styles.detailKicker}>
                   {kind === 'games' ? 'FROM THE GAME SHELF' : 'FROM THE SHELF'}

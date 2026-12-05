@@ -24,6 +24,19 @@ describe('cover candidates', () => {
     expect(mergeCoverCandidates([first], [duplicate, second])).toEqual([first, second]);
   });
 
+  it('keeps the BGG master image when the same picture arrives as a thumbnail', () => {
+    const thumbnail = candidate({
+      url: 'https://cf.geekdo-images.com/abc__small/img/def=/fit-in/200x150/filters:strip_icc()/pic123.jpg',
+      prior: 8,
+    });
+    const master = candidate({
+      url: 'https://cf.geekdo-images.com/abc__original/img/def=/0x0/filters:format(jpeg)/pic123.jpg',
+      prior: 8,
+    });
+
+    expect(mergeCoverCandidates([thumbnail], [master])).toEqual([master]);
+  });
+
   it('creates candidates with a provider prior and skips invalid URLs', () => {
     const result = candidatesFromUrls(
       ['https://shop.example.com/front.jpg', 'javascript:alert(1)', undefined],

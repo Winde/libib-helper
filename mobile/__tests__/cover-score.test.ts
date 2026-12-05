@@ -65,7 +65,25 @@ function boxImage() {
   return { width, height, data };
 }
 
-var mockDecodedImages: { width: number; height: number; data: Uint8Array }[] = [];
+function pngWithAlphaHeader(): Uint8Array {
+  const bytes = new Uint8Array(33);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  bytes.set([0x49, 0x48, 0x44, 0x52], 12); // IHDR
+  bytes[25] = 6; // RGBA
+  return bytes;
+}
+
+function transparentBoxImage() {
+  // A transparent product cut-out, flattened to black by the JPEG thumbnail.
+  const width = 96;
+  const height = 96;
+  const data = canvas(width, height, [0, 0, 0]);
+  fillRect(data, width, 35, 30, 78, 70, [40, 80, 150]);
+  return { width, height, data };
+}
+
+let mockDecodedImages: { width: number; height: number; data: Uint8Array }[] = [];
+let mockFileBytes: Uint8Array = new Uint8Array([1, 2, 3]);
 
 jest.mock('jpeg-js', () => ({
   decode: jest.fn(() => mockDecodedImages.shift()),
@@ -85,7 +103,7 @@ jest.mock('expo-file-system', () => {
       async (_url: string, destination: unknown) => destination as File,
     );
 
-    bytes = jest.fn(async () => new Uint8Array([1, 2, 3]));
+    bytes = jest.fn(async () => mockFileBytes);
   }
 
   return { File, Paths: { cache: '/cache' } };
@@ -108,13 +126,17 @@ jest.mock('expo-image-manipulator', () => {
 
   return {
     ImageManipulator: { manipulate: jest.fn(() => context) },
-    SaveFormat: { JPEG: 'jpeg' },
+    SaveFormat: { JPEG: 'jpeg', PNG: 'png' },
   };
 });
 
 import { File, type Directory } from 'expo-file-system';
 import * as coverAnalysis from '../src/coverAnalysis';
-import { chooseBestCover } from '../src/coverScore';
+import {
+  chooseBestCover,
+  prepareLocalCover,
+  reviewCoverCandidates,
+} from '../src/coverScore';
 import type { CoverCandidate } from '../src/adapters/types';
 
 const download = jest.mocked(File.downloadFileAsync);
@@ -131,6 +153,7 @@ function candidate(overrides: Partial<CoverCandidate> = {}): CoverCandidate {
 beforeEach(() => {
   jest.clearAllMocks();
   mockDecodedImages = [];
+  mockFileBytes = new Uint8Array([1, 2, 3]);
   download.mockImplementation(
     async (_url: string, destination: File | Directory) => destination as File,
   );
@@ -204,6 +227,22 @@ describe('chooseBestCover', () => {
     expect(choice?.remove).toBeUndefined();
   });
 
+  it('keeps a transparent cut-out as PNG instead of deleting it', async () => {
+    const current = candidate();
+    const cutout = candidate({ url: 'https://shop.example.com/cutout.png', position: 1 });
+    mockFileBytes = pngWithAlphaHeader();
+    mockDecodedImages = [bannerImage(), transparentBoxImage()];
+
+    const choice = await chooseBestCover([current, cutout], { defaultUrl: current.url });
+
+    expect(choice?.url).toBe(cutout.url);
+    expect(choice?.remove).toBeUndefined();
+    expect(choice?.cover).toMatchObject({
+      name: expect.stringMatching(/\.png$/),
+      type: 'image/png',
+    });
+  });
+
   it('returns null when every download fails', async () => {
     download.mockRejectedValue(new Error('offline'));
 
@@ -212,5 +251,73 @@ describe('chooseBestCover', () => {
 
   it('returns null for an empty candidate list', async () => {
     expect(await chooseBestCover([])).toBeNull();
+  });
+});
+
+describe('reviewCoverCandidates', () => {
+  it('scores every candidate and reports the current one first', async () => {
+    const current = candidate();
+    const other = candidate({ url: 'https://shop.example.com/other.jpg', position: 1 });
+    mockDecodedImages = [flatImage(), boxImage()];
+    const seen: string[] = [];
+
+    const reviews = await reviewCoverCandidates([other, current], {
+      defaultUrl: current.url,
+      onReview: (review) => seen.push(review.previewUrl),
+    });
+
+    expect(reviews).toHaveLength(2);
+    expect(seen).toHaveLength(2);
+    expect(reviews[0]).toMatchObject({
+      url: current.url,
+      current: true,
+      previewUrl: 'file:///cache/rendered.jpg',
+    });
+    expect(reviews.every((review) => review.previewUrl.includes('rendered.jpg'))).toBe(true);
+    expect(reviews[0].cover).toMatchObject({ type: 'image/jpeg' });
+  });
+
+  it('skips candidates that cannot be downloaded', async () => {
+    download.mockRejectedValueOnce(new Error('offline'));
+    mockDecodedImages = [flatImage()];
+
+    const reviews = await reviewCoverCandidates(
+      [candidate(), candidate({ url: 'https://shop.example.com/second.jpg', position: 1 })],
+      { defaultUrl: 'https://shop.example.com/second.jpg' },
+    );
+
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0].url).toBe('https://shop.example.com/second.jpg');
+  });
+
+  it('returns no reviews for an empty candidate list', async () => {
+    expect(await reviewCoverCandidates([])).toEqual([]);
+  });
+});
+
+describe('prepareLocalCover', () => {
+  it('analyzes and crops an image from the device', async () => {
+    mockDecodedImages = [flatImage()];
+
+    const local = await prepareLocalCover('file:///picked/cover.png', {
+      fileSize: 250_000,
+      name: 'my-cover.png',
+    });
+
+    expect(local).toMatchObject({
+      cover: {
+        uri: 'file:///cache/rendered.jpg',
+        name: 'my-cover.jpg',
+        type: 'image/jpeg',
+      },
+      previewUrl: 'file:///cache/rendered.jpg',
+    });
+    expect(local?.analysis.crop).toBeDefined();
+  });
+
+  it('returns null when the image cannot be decoded', async () => {
+    mockDecodedImages = [];
+
+    expect(await prepareLocalCover('file:///picked/broken.jpg')).toBeNull();
   });
 });

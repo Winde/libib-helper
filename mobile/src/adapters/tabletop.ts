@@ -1,6 +1,10 @@
 import type { NormalizedBarcode } from '../isbn';
 import { languageLabel } from '../tags';
-import { candidatesFromUrls, mergeCoverCandidates } from './covers';
+import {
+  candidatesFromUrls,
+  coverCandidate,
+  mergeCoverCandidates,
+} from './covers';
 import {
   devirProductUrlFromHtml,
   devirSearchUrl,
@@ -10,7 +14,7 @@ import {
   retailerUrlPrior,
 } from './retailerCovers';
 import { strongTitleMatch, titlesOverlap } from './titles';
-import type { AdapterItem, AdapterSettings, LookupAdapter } from './types';
+import type { AdapterItem, AdapterSettings, CoverCandidate, LookupAdapter } from './types';
 import {
   decodeEntities,
   extractPage,
@@ -63,6 +67,9 @@ interface GameUpcVersion {
   name?: string;
   published?: string | number;
   language?: string;
+  image_url?: string;
+  thumbnail_url?: string;
+  confidence?: number;
 }
 
 interface GameUpcInfo {
@@ -333,6 +340,8 @@ interface BggVersion {
   year?: string;
   language?: string;
   publisher?: string;
+  image?: string;
+  thumbnail?: string;
   lengthIn?: number;
   widthIn?: number;
   depthIn?: number;
@@ -384,8 +393,8 @@ function parseBggVersions(xml: string): BggVersion[] {
     const widthIn = tagNumber(body, 'width');
     const depthIn = tagNumber(body, 'depth');
     const weightLb = tagNumber(body, 'weight');
-
-    if (!lengthIn && !widthIn && !depthIn) continue;
+    const image = tagText(body, 'image');
+    const thumbnail = tagText(body, 'thumbnail');
 
     versions.push({
       id,
@@ -393,6 +402,8 @@ function parseBggVersions(xml: string): BggVersion[] {
       year: year || undefined,
       language: language || undefined,
       publisher: publisher || undefined,
+      image: image || undefined,
+      thumbnail: thumbnail || undefined,
       lengthIn,
       widthIn,
       depthIn,
@@ -401,6 +412,51 @@ function parseBggVersions(xml: string): BggVersion[] {
   }
 
   return versions;
+}
+
+/**
+ * BGG serves each edition's own box art inside <versions>. The image is the
+ * full master (the flat front cover for many printings); the thumbnail is the
+ * signed 200x150 variant used when a master is missing.
+ */
+function bggVersionCoverCandidates(
+  versions: BggVersion[],
+  hint: BggBoxHint,
+): CoverCandidate[] {
+  const candidates: CoverCandidate[] = [];
+  const seen = new Set<string>();
+  const hintLanguage = languageLabel(hint.language ?? '');
+
+  const scored = versions
+    .map((version) => {
+      const exact = hint.versionId !== undefined && version.id === hint.versionId;
+      const sameLanguage =
+        Boolean(hintLanguage) &&
+        languageLabel(version.language ?? '') === hintLanguage;
+      const sameYear =
+        Boolean(hint.year) &&
+        String(version.year ?? '') === String(hint.year).slice(0, 4);
+      let prior = 8;
+      if (exact) prior += 14;
+      if (sameLanguage) prior += 8;
+      if (sameYear) prior += 4;
+      return { version, prior };
+    })
+    .sort((a, b) => b.prior - a.prior);
+
+  for (const { version, prior } of scored) {
+    const url = version.image || version.thumbnail;
+    if (!url) continue;
+    const pic = bggPictureId(url);
+    if (pic) {
+      if (seen.has(pic)) continue;
+      seen.add(pic);
+    }
+    const candidate = coverCandidate(url, 'boardgamegeek.com', 1, prior);
+    if (candidate) candidates.push(candidate);
+  }
+
+  return candidates.slice(0, 20);
 }
 
 function median(values: number[]): number {
@@ -522,9 +578,13 @@ async function lookupBgg(
   }
   if (!xml || !/<item\b/i.test(xml)) return null;
 
-  const names = tagsNamed(xml, 'name');
+  // The <versions> block repeats <name>, <link>, <image> and <thumbnail> for
+  // each edition. Parse the main item from the part before it, so a version's
+  // cover can never become the game's main cover by accident.
+  const main = xml.split(/<versions\b/i)[0];
+  const names = tagsNamed(main, 'name');
   const primary = names.find((name) => name.type === 'primary') ?? names[0];
-  const links = tagsNamed(xml, 'link');
+  const links = tagsNamed(main, 'link');
   const designers = links
     .filter((link) => link.type === 'boardgamedesigner' && link.value)
     .map((link) => link.value);
@@ -532,17 +592,18 @@ async function lookupBgg(
     .filter((link) => link.type === 'boardgamepublisher' && link.value)
     .map((link) => link.value);
 
-  const minPlayers = tagsNamed(xml, 'minplayers')[0]?.value;
-  const maxPlayers = tagsNamed(xml, 'maxplayers')[0]?.value;
-  const minPlayTime = tagsNamed(xml, 'minplaytime')[0]?.value;
-  const maxPlayTime = tagsNamed(xml, 'maxplaytime')[0]?.value;
-  const playingTime = tagsNamed(xml, 'playingtime')[0]?.value;
-  const minAge = tagsNamed(xml, 'minage')[0]?.value;
-  const year = tagsNamed(xml, 'yearpublished')[0]?.value;
-  const description = tagText(xml, 'description');
-  const image = tagText(xml, 'image');
-  const thumbnail = tagText(xml, 'thumbnail');
-  const box = selectBggBox(parseBggVersions(xml), boxHint);
+  const minPlayers = tagsNamed(main, 'minplayers')[0]?.value;
+  const maxPlayers = tagsNamed(main, 'maxplayers')[0]?.value;
+  const minPlayTime = tagsNamed(main, 'minplaytime')[0]?.value;
+  const maxPlayTime = tagsNamed(main, 'maxplaytime')[0]?.value;
+  const playingTime = tagsNamed(main, 'playingtime')[0]?.value;
+  const minAge = tagsNamed(main, 'minage')[0]?.value;
+  const year = tagsNamed(main, 'yearpublished')[0]?.value;
+  const description = tagText(main, 'description');
+  const image = tagText(main, 'image');
+  const thumbnail = tagText(main, 'thumbnail');
+  const versions = parseBggVersions(xml);
+  const box = selectBggBox(versions, boxHint);
 
   return {
     title: primary?.value || undefined,
@@ -551,12 +612,117 @@ async function lookupBgg(
     publishDate: year ?? '',
     description: description ?? '',
     coverUrl: image || thumbnail,
-    coverCandidates: candidatesFromUrls([image, thumbnail], 'boardgamegeek.com', () => 2),
+    coverCandidates: mergeCoverCandidates(
+      candidatesFromUrls([image, thumbnail], 'boardgamegeek.com', () => 2),
+      bggVersionCoverCandidates(versions, boxHint),
+    ),
     players: playerRange(minPlayers, maxPlayers),
     playTime: playTimeRange(minPlayTime, maxPlayTime, playingTime),
     ageGroup: minAge ? `${minAge}+` : '',
     ...(box ?? {}),
   };
+}
+
+/**
+ * GameUPC fills missing artwork with its own generic pack shot. It must not
+ * become the item cover: a later retailer or BoardGameGeek image is better
+ * than a grey placeholder box.
+ */
+function gameUpcCover(info: GameUpcInfo): string | undefined {
+  const url = info.image_url || info.thumbnail_url;
+  return url && !/gameupc\.com\/assets\/img\/blank_box/i.test(url) ? url : undefined;
+}
+
+function bggPictureId(url?: string): string | undefined {
+  return url?.match(
+    /cf\.geekdo-images\.com\/.*?\/pic(\d+)\.(?:jpe?g|png|webp|gif|avif)(?:\?|$)/i,
+  )?.[1];
+}
+
+/**
+ * GameUPC exposes each BoardGameGeek edition's image URL. The API's own
+ * `image_url` is the representative box (often a 3D render), while an edition
+ * image is frequently the flat front cover of the printing that was scanned.
+ */
+function gameUpcCoverCandidates(
+  info: GameUpcInfo,
+  language?: string,
+  versionId?: number,
+): CoverCandidate[] {
+  const candidates: CoverCandidate[] = [];
+  const seen = new Set<string>();
+  const add = (url: string | undefined, position: number, prior: number) => {
+    if (url && /gameupc\.com\/assets\/img\/blank_box/i.test(url)) return;
+    const candidate = coverCandidate(url, 'boardgamegeek.com', position, prior);
+    if (!candidate) return;
+    const pic = bggPictureId(candidate.url);
+    if (pic) {
+      if (seen.has(pic)) return;
+      seen.add(pic);
+    }
+    candidates.push(candidate);
+  };
+
+  add(info.image_url, 0, 2);
+  add(info.thumbnail_url, info.image_url ? 1 : 0, 2);
+
+  const versions = (info.versions ?? [])
+    .map((version) => {
+      const exact =
+        version.version_id !== undefined && version.version_id === versionId;
+      const sameLanguage =
+        Boolean(language) &&
+        languageLabel(version.language ?? '') === language;
+      // BGG only signs a 200x150 URL for an edition cover. The base +8 cancels
+      // the generic thumbnail penalty; exact editions and languages stay ahead.
+      let prior = 8;
+      if (exact) prior += 12;
+      if (sameLanguage) prior += 8;
+      else if (version.language) prior -= 4;
+      return { version, prior, confidence: version.confidence ?? 0 };
+    })
+    .sort((a, b) => b.prior - a.prior || b.confidence - a.confidence);
+
+  for (const { version, prior } of versions) {
+    add(version.image_url ?? version.thumbnail_url, 1, prior);
+  }
+
+  return candidates.slice(0, 20);
+}
+
+/**
+ * Pick the BoardGameGeek record that belongs to the item we already resolved.
+ * GameUPC's first suggestion can be wrong (it offered "Heritage" for a
+ * "Chapters" UPC at 29%); a lower entry that matches the title exactly wins.
+ */
+function bggInfoForTitle(
+  payload: GameUpcResponse | undefined,
+  title: string,
+): GameUpcInfo | undefined {
+  const infos = payload?.bgg_info ?? [];
+  if (!infos.length) return undefined;
+
+  const first = infos[0];
+  if (first.name && strongTitleMatch(title, first.name)) return first;
+
+  const strong = infos.find(
+    (info) => info.name && strongTitleMatch(title, info.name),
+  );
+  if (strong) return strong;
+
+  // A translated title ("La Resistencia: Avalon" vs "The Resistance: Avalon")
+  // shares only one word; trust the top suggestion for its covers when GameUPC
+  // was reasonably confident. Covers are still scored before they replace
+  // anything, and only a strong title match is allowed to reach BGG metadata.
+  if (
+    first.name &&
+    titlesOverlap(title, first.name) &&
+    (first.confidence ?? 0) >= 60
+  ) {
+    return first;
+  }
+
+  return undefined;
 }
 
 function itemFromGameUpc(
@@ -566,6 +732,15 @@ function itemFromGameUpc(
 ): AdapterItem {
   const version = info.versions?.[0];
   const status = payload.bgg_info_status;
+  const coverUrl = gameUpcCover(info);
+  // Only trust the version language when GameUPC matched the exact version.
+  // Otherwise the first version in the list can be an unrelated printing.
+  const language =
+    info.version_status === 'verified'
+      ? languageLabel(version?.language ?? '') || undefined
+      : undefined;
+  const versionId =
+    info.version_status === 'verified' ? version?.version_id : undefined;
   const note =
     status && status !== 'verified'
       ? `GameUPC matched "${payload.searched_for || info.name}" with ${
@@ -582,23 +757,14 @@ function itemFromGameUpc(
     publishDate: info.published ? String(info.published) : '',
     description: '',
     price: '',
-    coverUrl: info.image_url || info.thumbnail_url,
-    coverCandidates: candidatesFromUrls(
-      [info.image_url, info.thumbnail_url],
-      'boardgamegeek.com',
-      () => 2,
-    ),
+    coverUrl,
+    coverCandidates: gameUpcCoverCandidates(info, language, versionId),
     sourceUrl:
       info.page_url ??
       (info.id ? `https://boardgamegeek.com/boardgame/${info.id}` : ''),
     sourceName: 'boardgamegeek.com',
     sourceNote: note,
-    // Only trust the version language when GameUPC matched the exact version.
-    // Otherwise the first version in the list can be an unrelated printing.
-    language:
-      info.version_status === 'verified'
-        ? languageLabel(version?.language ?? '') || undefined
-        : undefined,
+    language,
   };
 }
 
@@ -794,6 +960,25 @@ async function fillFromRetailer(
 
 const GAMEUPC_TRUSTED_CONFIDENCE = 80;
 
+/**
+ * GameUPC answers "choose_from_bgg_info_or_search" when it has a ranked list
+ * rather than one verified match. A candidate that is both plausible on its own
+ * and well ahead of every alternative is still usable: the review form repeats
+ * the confidence as a caveat. This catches boxes such as Vampire: The
+ * Masquerade – CHAPTERS: Exclusive Miniatures (66% against a 17% runner-up)
+ * that GameUPC never marks as verified.
+ */
+const GAMEUPC_CLEAR_LEADER_CONFIDENCE = 50;
+const GAMEUPC_CLEAR_LEADER_MARGIN = 2;
+
+function isClearGameUpcLeader(infos: GameUpcInfo[], confidence: number): boolean {
+  if (confidence < GAMEUPC_CLEAR_LEADER_CONFIDENCE) return false;
+  const runnerUp = infos
+    .slice(1)
+    .reduce((highest, info) => Math.max(highest, info.confidence ?? 0), 0);
+  return confidence >= GAMEUPC_CLEAR_LEADER_MARGIN * Math.max(runnerUp, 1);
+}
+
 async function resolveGame(
   code: NormalizedBarcode,
   settings: AdapterSettings,
@@ -808,12 +993,15 @@ async function resolveGame(
 
   const info = gameUpc?.info;
   const payload = gameUpc?.payload;
+  const infos = Array.isArray(payload?.bgg_info) ? payload.bgg_info : [];
   const confidence = info?.confidence ?? 0;
   const verifiedVersion =
     info?.version_status === 'verified' ? info.versions?.[0] : undefined;
   const trusted =
     Boolean(info?.name) &&
-    (payload?.bgg_info_status === 'verified' || confidence >= GAMEUPC_TRUSTED_CONFIDENCE);
+    (payload?.bgg_info_status === 'verified' ||
+      confidence >= GAMEUPC_TRUSTED_CONFIDENCE ||
+      isClearGameUpcLeader(infos, confidence));
 
   if (info?.name && payload && trusted) {
     item = itemFromGameUpc(info, payload, code);
@@ -847,6 +1035,21 @@ async function resolveGame(
     if (!item.coverUrl && goUpc.image && sameGame) item.coverUrl = goUpc.image;
     if (!item.description && goUpc.description) item.description = goUpc.description;
     if (!item.publisher && goUpc.brand) item.publisher = goUpc.brand;
+  }
+
+  // GameUPC's first BGG suggestion is not always the item that was resolved
+  // (a "Chapters" UPC also lists "Heritage"). Add the edition covers of the
+  // record whose title really matches, and let a strong match reach BGG.
+  const coverInfo = payload ? bggInfoForTitle(payload, item.title) : undefined;
+  if (coverInfo) {
+    item.coverCandidates = mergeCoverCandidates(
+      item.coverCandidates,
+      gameUpcCoverCandidates(coverInfo, item.language),
+    );
+    if (!bggId && coverInfo.name && strongTitleMatch(item.title, coverInfo.name)) {
+      const id = Number(coverInfo.id);
+      if (Number.isFinite(id) && id > 0) bggId = id;
+    }
   }
 
   if (bggId && settings.bggToken) {

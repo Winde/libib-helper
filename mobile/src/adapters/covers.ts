@@ -1,8 +1,9 @@
 import type { CoverCandidate } from './types';
 
-const JUNK_HINT = /(logo|icon|sprite|placeholder|pixel_gris|banner|favicon)/i;
+const JUNK_HINT = /(logo|icon|sprite|placeholder|pixel_gris|banner|favicon|blank_box)/i;
 const THUMB_HINT = /(thumb|small|200x150|346x346|_ss|_sl)/i;
 const LARGE_HINT = /(large|grande|full|1200|1000|800)/i;
+const BGG_IMAGE_ID = /cf\.geekdo-images\.com\/.*?\/pic(\d+)\.(?:jpe?g|png|webp|gif|avif)(?:\?|$)/i;
 
 export type CandidatePrior = (url: string, position: number) => number;
 
@@ -33,15 +34,44 @@ export function candidatesFromUrls(
   return candidates;
 }
 
+function imageKey(url: string): string {
+  const pic = url.match(BGG_IMAGE_ID)?.[1];
+  return pic ? `bgg:${pic}` : url;
+}
+
+/**
+ * BGG serves the same picture id at several signed sizes. When two providers
+ * expose the same picture, keep the master instead of the 200x150 thumbnail.
+ */
+function candidateStrength(candidate: CoverCandidate): number {
+  const url = candidate.url;
+  let quality = candidate.prior ?? 0;
+  if (/__original|\/0x0\/|filters:format\(jpe?g\)/i.test(url)) quality += 12;
+  if (/__small|\/fit-in\/|200x150/i.test(url)) quality -= 6;
+  return quality;
+}
+
 export function mergeCoverCandidates(
   ...groups: (CoverCandidate[] | undefined)[]
 ): CoverCandidate[] {
-  const seen = new Set<string>();
+  const seenUrls = new Set<string>();
+  const indexByImage = new Map<string, number>();
   const merged: CoverCandidate[] = [];
   for (const group of groups) {
     for (const candidate of group ?? []) {
-      if (!candidate?.url || seen.has(candidate.url)) continue;
-      seen.add(candidate.url);
+      if (!candidate?.url || seenUrls.has(candidate.url)) continue;
+      seenUrls.add(candidate.url);
+
+      const key = imageKey(candidate.url);
+      const existingIndex = indexByImage.get(key);
+      if (existingIndex !== undefined && key !== candidate.url) {
+        if (candidateStrength(candidate) > candidateStrength(merged[existingIndex])) {
+          merged[existingIndex] = candidate;
+        }
+        continue;
+      }
+
+      indexByImage.set(key, merged.length);
       merged.push(candidate);
     }
   }

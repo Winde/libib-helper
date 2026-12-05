@@ -87,13 +87,17 @@ jest.mock('../src/enrichment', () => ({
 }));
 
 jest.mock('../src/coverScore', () => ({
-  chooseBestCover: jest.fn(async () => null),
+  reviewCoverCandidates: jest.fn(async () => []),
+  chooseCoverFromReviews: jest.fn(() => null),
 }));
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { useCameraPermissions } from 'expo-camera';
 import App from '../App';
-import { chooseBestCover } from '../src/coverScore';
+import {
+  chooseCoverFromReviews,
+  reviewCoverCandidates,
+} from '../src/coverScore';
 import { resolveExternalBook } from '../src/enrichment';
 import type { EnrichedBook } from '../src/enrichment';
 import {
@@ -127,7 +131,8 @@ const mockAddItem = jest.mocked(addItemByBarcode);
 const mockCreateManualEntry = jest.mocked(createManualEntry);
 const mockUploadCover = jest.mocked(uploadCover);
 const mockResolveBook = jest.mocked(resolveExternalBook);
-const mockChooseCover = jest.mocked(chooseBestCover);
+const mockReviewCovers = jest.mocked(reviewCoverCandidates);
+const mockChooseCover = jest.mocked(chooseCoverFromReviews);
 const mockCheckForUpdate = jest.mocked(checkForUpdate);
 const mockUseCameraPermissions = jest.mocked(useCameraPermissions);
 const mockLoadSession = jest.mocked(loadSession);
@@ -187,6 +192,8 @@ beforeEach(() => {
   mockCheckForUpdate.mockResolvedValue(null);
   mockUseCameraPermissions.mockReturnValue([{ granted: true }, jest.fn()] as never);
   mockAddHistory.mockResolvedValue(undefined);
+  mockReviewCovers.mockResolvedValue([]);
+  mockChooseCover.mockReturnValue(null);
 });
 
 describe('boot and sign-in', () => {
@@ -417,10 +424,79 @@ describe('scanner flow', () => {
     await screen.findByText('Review & add');
 
     await waitFor(() => {
-      expect(mockChooseCover).toHaveBeenCalledWith(candidates, {
+      expect(mockReviewCovers).toHaveBeenCalledWith(candidates, {
         defaultUrl: 'https://example.com/cover.jpg',
+        maxCandidates: 8,
+        onReview: expect.any(Function),
       });
     });
+    expect(mockChooseCover).toHaveBeenCalledWith([], {
+      defaultUrl: 'https://example.com/cover.jpg',
+    });
+  });
+
+  it('shows alternate covers under the proposed cover and switches to one', async () => {
+    mockAddItem.mockResolvedValue({
+      outcome: 'fail',
+      error: [{ warning: 'Not in Libib.' }],
+    });
+    const candidates = [
+      {
+        url: 'https://example.com/cover.jpg',
+        source: 'example.com',
+        position: 0,
+        prior: 3,
+      },
+      {
+        url: 'https://shop.example.com/cover.jpg',
+        source: 'shop.example.com',
+        position: 0,
+        prior: 3,
+      },
+    ];
+    mockResolveBook.mockResolvedValue({ ...enrichedBook, coverCandidates: candidates });
+    mockReviewCovers.mockResolvedValue([
+      {
+        url: 'https://example.com/cover.jpg',
+        source: 'example.com',
+        score: 82,
+        analysis: {},
+        cover: { uri: 'file:///cache/current.jpg', name: 'current.jpg', type: 'image/jpeg' },
+        previewUrl: 'file:///cache/current.jpg',
+        current: true,
+      },
+      {
+        url: 'https://shop.example.com/cover.jpg',
+        source: 'shop.example.com',
+        score: 78,
+        analysis: {},
+        cover: { uri: 'file:///cache/alternate.jpg', name: 'alternate.jpg', type: 'image/jpeg' },
+        previewUrl: 'file:///cache/alternate.jpg',
+        current: false,
+      },
+    ] as never);
+    mockCreateManualEntry.mockResolvedValue({
+      joinId: 'join-1',
+      response: { outcome: 'success' },
+    });
+    mockUploadCover.mockResolvedValue({ outcome: 'success' });
+
+    await renderApp();
+    await screen.findByText('Libib Scanner');
+    await scan();
+    await screen.findByText('Review & add');
+
+    expect(await screen.findByText('Other covers found')).toBeTruthy();
+
+    await fireEvent.press(screen.getByLabelText('Use cover from shop.example.com'));
+    await fireEvent.press(screen.getByText('Add to Libib'));
+
+    expect(await screen.findByText('Added to Libib with cover art.')).toBeTruthy();
+    expect(mockUploadCover).toHaveBeenCalledWith(
+      session,
+      'join-1',
+      expect.objectContaining({ uri: 'file:///cache/alternate.jpg' }),
+    );
   });
 
   it('logs out when Libib expires the session', async () => {

@@ -12,6 +12,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { getAllItems, LibibError, type LibibLibrary, type LibibSession } from './libib';
+import type { AdapterSettings } from './adapters/types';
 import {
   buildShelves,
   collectionStats,
@@ -42,6 +43,7 @@ import {
   ShelfRow,
 } from './shelves/shelves';
 import { ItemDetail } from './shelves/detail';
+import { CoverPicker } from './shelves/CoverPicker';
 import { styles } from './shelves/styles';
 
 type Row =
@@ -53,11 +55,15 @@ type Row =
 export function CollectionScreen({
   session,
   library,
+  adapterIds,
+  apiKeys = {},
   onClose,
   onLogout,
 }: {
   session: LibibSession;
   library: LibibLibrary;
+  adapterIds?: string[];
+  apiKeys?: AdapterSettings;
   onClose: () => void;
   onLogout: () => void;
 }) {
@@ -75,6 +81,7 @@ export function CollectionScreen({
   const [view, setView] = useState<ViewMode>('shelves');
   const [attempt, setAttempt] = useState(0);
   const [selected, setSelected] = useState<CollectionItem | null>(null);
+  const [coverItem, setCoverItem] = useState<CollectionItem | null>(null);
   const [boxSizes, setBoxSizes] = useState<BoxSizeMap>({});
 
   useEffect(() => {
@@ -199,6 +206,15 @@ export function CollectionScreen({
   const openItem = useCallback((item: CollectionItem) => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setSelected(item);
+  }, []);
+
+  const updateItemCover = useCallback((itemId: string, coverUrl: string) => {
+    setItems((current) =>
+      current.map((item) => (item.id === itemId ? { ...item, coverUrl } : item)),
+    );
+    setSelected((current) =>
+      current && current.id === itemId ? { ...current, coverUrl } : current,
+    );
   }, []);
 
   const refresh = useCallback(() => {
@@ -343,7 +359,35 @@ export function CollectionScreen({
         windowSize={9}
       />
 
-      <ItemDetail item={selected} kind={shelfKind} onClose={() => setSelected(null)} />
+      <ItemDetail
+        item={selected}
+        kind={shelfKind}
+        onClose={() => setSelected(null)}
+        onCoverPress={
+          selected
+            ? () => {
+                setCoverItem(selected);
+              }
+            : undefined
+        }
+      />
+
+      {coverItem ? (
+        <CoverPicker
+          key={coverItem.id}
+          item={coverItem}
+          session={session}
+          adapterIds={adapterIds}
+          apiKeys={apiKeys}
+          libraryTitle={library.title}
+          onClose={() => setCoverItem(null)}
+          onLogout={onLogout}
+          onUploaded={(coverUrl) => {
+            updateItemCover(coverItem.id, coverUrl);
+            setCoverItem(null);
+          }}
+        />
+      ) : null}
     </View>
   );
 }

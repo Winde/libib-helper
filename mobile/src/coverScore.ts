@@ -6,6 +6,7 @@ import { candidatePrior, rankCoverCandidates } from './adapters/covers';
 import {
   analyzeCover,
   clamp,
+  imageHasAlpha,
   type CoverAnalysis,
   type CoverCrop,
 } from './coverAnalysis';
@@ -32,6 +33,7 @@ interface ScoredCandidate {
   candidate: CoverCandidate;
   file: File;
   analysis: CoverAnalysis;
+  hasAlpha: boolean;
 }
 
 function isBanner(analysis: CoverAnalysis): boolean {
@@ -69,14 +71,24 @@ async function downloadCandidate(
   }
 }
 
-async function scoreCandidate(
-  candidate: CoverCandidate,
-  timeoutMs: number,
-): Promise<ScoredCandidate | null> {
-  const file = await downloadCandidate(candidate, timeoutMs);
-  if (!file) return null;
+async function fileHasAlpha(file: File): Promise<boolean> {
   try {
-    const loaded = await ImageManipulator.manipulate(file.uri, {
+    // Only the header is needed; File.bytes() is the simplest API available
+    // on every SDK 58 platform and cover files are a few megabytes at most.
+    const bytes = await file.bytes();
+    return imageHasAlpha(bytes.subarray(0, 512));
+  } catch {
+    return false;
+  }
+}
+
+async function analyzeImage(
+  uri: string,
+  fileBytes = 0,
+  sourceHasAlpha = false,
+): Promise<CoverAnalysis | null> {
+  try {
+    const loaded = await ImageManipulator.manipulate(uri, {
       maxWidth: THUMB_SIZE,
       maxHeight: THUMB_SIZE,
     }).renderAsync();
@@ -89,11 +101,27 @@ async function scoreCandidate(
       useTArray: true,
       formatAsRGBA: true,
     });
-    const analysis = analyzeCover(decoded.data, decoded.width, decoded.height, file.size);
-    return { candidate, file, analysis };
+    return analyzeCover(
+      decoded.data,
+      decoded.width,
+      decoded.height,
+      fileBytes,
+      sourceHasAlpha,
+    );
   } catch {
     return null;
   }
+}
+
+async function scoreCandidate(
+  candidate: CoverCandidate,
+  timeoutMs: number,
+): Promise<ScoredCandidate | null> {
+  const file = await downloadCandidate(candidate, timeoutMs);
+  if (!file) return null;
+  const hasAlpha = await fileHasAlpha(file);
+  const analysis = await analyzeImage(file.uri, file.size, hasAlpha);
+  return analysis ? { candidate, file, analysis, hasAlpha } : null;
 }
 
 function normalizedToPixels(
@@ -121,12 +149,23 @@ async function imageSize(uri: string): Promise<{ width: number; height: number }
   });
 }
 
+function coverFileName(name: string, hasAlpha: boolean): string {
+  const extension = hasAlpha ? 'png' : 'jpg';
+  const base = name.replace(/\.[a-z0-9]+$/i, '');
+  return `${base}.${extension}`;
+}
+
 async function materializeCover(
-  file: File,
+  uri: string,
   analysis: CoverAnalysis,
+  name = `libib-cover-${Date.now()}.jpg`,
+  hasAlpha = false,
 ): Promise<CoverFile | undefined> {
+  const format = hasAlpha ? SaveFormat.PNG : SaveFormat.JPEG;
+  const type = hasAlpha ? 'image/png' : 'image/jpeg';
+  const fileName = coverFileName(name, hasAlpha);
   try {
-    const loaded = await ImageManipulator.manipulate(file.uri, {
+    const loaded = await ImageManipulator.manipulate(uri, {
       maxWidth: 1600,
       maxHeight: 1600,
     }).renderAsync();
@@ -140,38 +179,180 @@ async function materializeCover(
       rendered = loaded;
     }
 
-    const saved = await rendered.saveAsync({
-      format: SaveFormat.JPEG,
-      compress: 0.92,
-    });
+    const saved = await rendered.saveAsync({ format, compress: 0.92 });
     return {
       uri: saved.uri,
-      name: `libib-cover-${Date.now()}.jpg`,
-      type: 'image/jpeg',
+      name: fileName,
+      type,
     };
   } catch {
     // Fall back to cropping the original file when the native ref cannot be
     // reused by a second context.
     if (!analysis.crop) return undefined;
     try {
-      const size = await imageSize(file.uri);
+      const size = await imageSize(uri);
       if (!size) return undefined;
-      const context = ImageManipulator.manipulate(file.uri);
+      const context = ImageManipulator.manipulate(uri);
       context.crop(normalizedToPixels(analysis.crop, size.width, size.height));
       const rendered = await context.renderAsync();
-      const saved = await rendered.saveAsync({
-        format: SaveFormat.JPEG,
-        compress: 0.92,
-      });
+      const saved = await rendered.saveAsync({ format, compress: 0.92 });
       return {
         uri: saved.uri,
-        name: `libib-cover-${Date.now()}.jpg`,
-        type: 'image/jpeg',
+        name: fileName,
+        type,
       };
     } catch {
       return undefined;
     }
   }
+}
+
+export interface CoverCandidateReview {
+  url: string;
+  source: string;
+  /** The silhouette score plus the provider's ordering prior. */
+  score: number;
+  analysis: CoverAnalysis;
+  /** A local, auto-cropped file ready to upload. */
+  cover?: CoverFile;
+  /** The local crop when available, otherwise the provider's original. */
+  previewUrl: string;
+  current: boolean;
+}
+
+export interface LocalCoverReview {
+  cover: CoverFile;
+  previewUrl: string;
+  analysis: CoverAnalysis;
+  score: number;
+}
+
+/**
+ * Scores every candidate a picker should offer, not just the winner. Each
+ * review carries a local auto-cropped preview so the user can see the final
+ * cover before replacing the item's image.
+ */
+export async function reviewCoverCandidates(
+  candidates: CoverCandidate[] | undefined,
+  options: {
+    defaultUrl?: string;
+    timeoutMs?: number;
+    maxCandidates?: number;
+    onReview?: (review: CoverCandidateReview) => void;
+  } = {},
+): Promise<CoverCandidateReview[]> {
+  const ranked = rankCoverCandidates(candidates, options.defaultUrl, options.maxCandidates ?? 8);
+  if (!ranked.length) return [];
+
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const reviews = (
+    await Promise.all(
+      ranked.map(async (candidate) => {
+        const scored = await scoreCandidate(candidate, timeoutMs);
+        if (!scored) return null;
+
+        const cover = await materializeCover(
+          scored.file.uri,
+          scored.analysis,
+          undefined,
+          scored.hasAlpha,
+        );
+        const review: CoverCandidateReview = {
+          url: candidate.url,
+          source: candidate.source,
+          score: scored.analysis.score + candidatePrior(candidate),
+          analysis: scored.analysis,
+          cover,
+          previewUrl: cover?.uri ?? candidate.url,
+          current: candidate.url === options.defaultUrl,
+        };
+        options.onReview?.(review);
+        return review;
+      }),
+    )
+  ).filter((review): review is CoverCandidateReview => review !== null);
+
+  return reviews.sort(
+    (a, b) => Number(b.current) - Number(a.current) || b.score - a.score,
+  );
+}
+
+/**
+ * Analyzes and auto-crops an image from the device (library or camera) so the
+ * picker can preview and upload the same result it shows.
+ */
+export async function prepareLocalCover(
+  uri: string,
+  options: { fileSize?: number; name?: string; type?: string } = {},
+): Promise<LocalCoverReview | null> {
+  let hasAlpha = false;
+  try {
+    hasAlpha = await fileHasAlpha(new File(uri));
+  } catch {
+    // Non-file URIs (for example a photo picker's ph:// asset) still work.
+  }
+  const analysis = await analyzeImage(uri, options.fileSize ?? 0, hasAlpha);
+  if (!analysis) return null;
+
+  const cover = await materializeCover(
+    uri,
+    analysis,
+    options.name ?? `libib-cover-${Date.now()}.jpg`,
+    hasAlpha,
+  );
+  if (!cover) return null;
+
+  return {
+    cover,
+    previewUrl: cover.uri,
+    analysis,
+    score: analysis.score,
+  };
+}
+
+/**
+ * Applies the cover-quality heuristics to a set of already scored reviews.
+ * Returns the best replacement, a removal instruction for a junk current
+ * image, or null when the current cover should stay as it is.
+ */
+export function chooseCoverFromReviews(
+  reviews: CoverCandidateReview[],
+  options: { defaultUrl?: string; minImprovement?: number } = {},
+): CoverChoice | null {
+  if (!reviews.length) return null;
+
+  const best = [...reviews].sort((a, b) => b.score - a.score)[0];
+  const current = reviews.find((review) => review.url === options.defaultUrl);
+  const minImprovement = options.minImprovement ?? DEFAULT_MIN_IMPROVEMENT;
+
+  const bestIsJunk = isJunkCover(best.analysis);
+  const currentIsJunk = Boolean(current && isJunkCover(current.analysis));
+  if (best.score < 55) {
+    if (bestIsJunk && (currentIsJunk || best.url === options.defaultUrl)) {
+      return {
+        url: '',
+        score: best.score,
+        remove: true,
+        analysis: best.analysis,
+      };
+    }
+    // A real (if poor) cover still beats a banner/UI image; otherwise keep the
+    // current image.
+    if (!(currentIsJunk && !bestIsJunk)) return null;
+  }
+  if (current && best !== current && best.score < current.score + minImprovement) {
+    return null;
+  }
+
+  // Nothing to do when the current image already wins and needs no crop.
+  if (best.url === options.defaultUrl && !best.analysis.crop) return null;
+
+  return {
+    url: best.url,
+    score: best.score,
+    cover: best.cover,
+    analysis: best.analysis,
+  };
 }
 
 /**
@@ -188,56 +369,10 @@ export async function chooseBestCover(
     maxCandidates?: number;
   } = {},
 ): Promise<CoverChoice | null> {
-  const ranked = rankCoverCandidates(candidates, options.defaultUrl, options.maxCandidates ?? 5);
-  if (!ranked.length) return null;
-
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const scored = (
-    await Promise.all(
-      ranked.map(async (candidate) => {
-        const entry = await scoreCandidate(candidate, timeoutMs);
-        return entry
-          ? { ...entry, effective: entry.analysis.score + candidatePrior(candidate) }
-          : null;
-      }),
-    )
-  ).filter(
-    (entry): entry is ScoredCandidate & { effective: number } => entry !== null,
-  );
-  if (!scored.length) return null;
-
-  scored.sort((a, b) => b.effective - a.effective);
-  const best = scored[0];
-  const current = scored.find((entry) => entry.candidate.url === options.defaultUrl);
-  const minImprovement = options.minImprovement ?? DEFAULT_MIN_IMPROVEMENT;
-
-  const bestIsJunk = isJunkCover(best.analysis);
-  const currentIsJunk = Boolean(current && isJunkCover(current.analysis));
-  if (best.effective < 55) {
-    if (bestIsJunk && (currentIsJunk || best.candidate.url === options.defaultUrl)) {
-      return {
-        url: '',
-        score: best.effective,
-        remove: true,
-        analysis: best.analysis,
-      };
-    }
-    // A real (if poor) cover still beats a banner/UI image; otherwise keep the
-    // current image.
-    if (!(currentIsJunk && !bestIsJunk)) return null;
-  }
-  if (current && best !== current && best.effective < current.effective + minImprovement) {
-    return null;
-  }
-
-  // Nothing to do when the current image already wins and needs no crop.
-  if (best.candidate.url === options.defaultUrl && !best.analysis.crop) return null;
-
-  const cover = await materializeCover(best.file, best.analysis);
-  return {
-    url: best.candidate.url,
-    score: best.effective,
-    cover,
-    analysis: best.analysis,
-  };
+  const reviews = await reviewCoverCandidates(candidates, {
+    defaultUrl: options.defaultUrl,
+    timeoutMs: options.timeoutMs,
+    maxCandidates: options.maxCandidates ?? 5,
+  });
+  return chooseCoverFromReviews(reviews, options);
 }
