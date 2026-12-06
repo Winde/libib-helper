@@ -68,6 +68,24 @@ describe('normalizeCollectionItems', () => {
     expect(plain.itemType).toBe('book');
   });
 
+  it('unwraps JSON-encoded list fields from the Libib payload', () => {
+    const [item] = normalizeCollectionItems([
+      {
+        id: 42,
+        title: "Book of Storyteller's Secrets",
+        creators: '["Deidre Brooks", "Ian Lemke"]',
+        publisher: '["White Wolf Publishing Staff"]',
+        group: '["Storyteller"]',
+        tags: '["board game"]',
+      },
+    ]);
+
+    expect(item.creators).toBe('Deidre Brooks, Ian Lemke');
+    expect(item.publisher).toBe('White Wolf Publishing Staff');
+    expect(item.group).toBe('Storyteller');
+    expect(item.tags).toEqual(['board game']);
+  });
+
   it('unwraps a nested item and infers a board game from game fields', () => {
     const [nested, game] = normalizeCollectionItems([
       { item: { id: 9, title: 'Nested Book' } },

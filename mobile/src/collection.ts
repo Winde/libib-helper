@@ -111,8 +111,28 @@ function cleanText(value: string): string {
     .trim();
 }
 
+/**
+ * Libib sometimes returns list fields (creators, publisher, tags) as a JSON
+ * string such as `["Deidre Brooks", "Ian Lemke"]`. Decode those so they read
+ * as plain text instead of leaking the brackets and quotes into the UI.
+ */
+function parseJsonText(value: string): unknown {
+  const text = value.trim();
+  const wrapped =
+    (text.startsWith('[') && text.endsWith(']')) || (text.startsWith('{') && text.endsWith('}'));
+  if (!wrapped) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
 function textOf(value: unknown): string {
-  if (typeof value === 'string') return cleanText(value);
+  if (typeof value === 'string') {
+    const decoded = parseJsonText(value);
+    return decoded === undefined ? cleanText(value) : textOf(decoded);
+  }
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   if (Array.isArray(value)) {
     return value
@@ -131,8 +151,10 @@ function textField(source: UnknownRecord, keys: string[]): string {
 }
 
 function listOf(value: unknown, splitOnCommas = false): string[] {
-  if (Array.isArray(value)) {
-    return value.map(textOf).filter(Boolean);
+  const decoded = typeof value === 'string' ? parseJsonText(value) : undefined;
+  const list = decoded ?? value;
+  if (Array.isArray(list)) {
+    return list.map(textOf).filter(Boolean);
   }
   const text = textOf(value);
   if (!text) return [];

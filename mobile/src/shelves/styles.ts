@@ -1207,6 +1207,7 @@ export const styles = StyleSheet.create({
   },
   detailTop: {
     flexDirection: 'row',
+    alignItems: 'flex-start',
     gap: 16,
   },
   detailCover: {
