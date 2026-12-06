@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { typeLabel, type CollectionItem, type CollectionStats } from '../collection';
@@ -41,18 +41,13 @@ export function RoomBackground({ kind }: { kind: ShelfKind }) {
         colors={['rgba(214, 170, 90, 0.16)', 'rgba(214, 170, 90, 0)']}
         style={styles.topGlow}
       />
-      <View
-        pointerEvents="none"
-        style={[styles.panelLine, { left: '25%' }, games && styles.panelLineGame]}
-      />
-      <View
-        pointerEvents="none"
-        style={[styles.panelLine, { left: '50%' }, games && styles.panelLineGame]}
-      />
-      <View
-        pointerEvents="none"
-        style={[styles.panelLine, { left: '75%' }, games && styles.panelLineGame]}
-      />
+      {games ? (
+        <>
+          <View pointerEvents="none" style={[styles.panelLine, { left: '25%' }, styles.panelLineGame]} />
+          <View pointerEvents="none" style={[styles.panelLine, { left: '50%' }, styles.panelLineGame]} />
+          <View pointerEvents="none" style={[styles.panelLine, { left: '75%' }, styles.panelLineGame]} />
+        </>
+      ) : null}
       <LinearGradient
         pointerEvents="none"
         colors={games ? ['#24382B', '#0B1710', '#050B07'] : ['#2C1B11', '#120B07', '#050302']}
@@ -187,33 +182,88 @@ export function ShelfRow({
     return <GameShelfBay items={items} usableWidth={usableWidth} onOpen={onOpen} />;
   }
 
+  return (
+    <BookShelfBay
+      items={items}
+      columns={columns}
+      coverWidth={coverWidth}
+      onOpen={onOpen}
+    />
+  );
+}
+
+function BookShelfBay({
+  items,
+  columns,
+  coverWidth,
+  onOpen,
+}: {
+  items: CollectionItem[];
+  columns: number;
+  coverWidth: number;
+  onOpen: (item: CollectionItem) => void;
+}) {
   const spacerCount = Math.max(0, columns - items.length);
+  const spacers = Array.from({ length: spacerCount });
+  const captionSize = Math.max(10, Math.min(12, coverWidth * 0.09));
+
   return (
     <View style={styles.shelfBlock}>
       <View style={styles.coverRow}>
         {items.map((item) => (
           <BookCover key={item.id} item={item} width={coverWidth} onOpen={onOpen} />
         ))}
-        {spacerCount > 0 ? (
-          <View style={{ width: coverWidth, alignItems: 'center', justifyContent: 'flex-end' }}>
-            <Bookend height={coverWidth * 0.54} />
-          </View>
-        ) : null}
-        {Array.from({ length: Math.max(0, spacerCount - 1) }).map((_, index) => (
+        {spacers.map((_, index) => (
           <View key={`spacer-${index}`} style={{ width: coverWidth }} />
         ))}
       </View>
 
-      <ShelfPlank kind="books" />
+      <View style={styles.plankStage}>
+        <ShelfPlank kind="books" />
+        <View pointerEvents="none" style={styles.contactRow}>
+          {items.map((item) => (
+            <View key={item.id} style={[styles.contactCell, { width: coverWidth }]}>
+              <LinearGradient
+                colors={['rgba(0, 0, 0, 0.58)', 'rgba(0, 0, 0, 0)']}
+                style={styles.contactShadow}
+              />
+            </View>
+          ))}
+          {spacers.map((_, index) => (
+            <View key={`contact-spacer-${index}`} style={{ width: coverWidth }} />
+          ))}
+        </View>
+      </View>
 
+      {/* The label rail is the shelf fascia: book on the plank, caption on the shelf. */}
       <View style={styles.captionRow}>
         {items.map((item) => (
-          <Text key={item.id} style={[styles.caption, { width: coverWidth }]} numberOfLines={2}>
-            {item.title}
-          </Text>
+          <Pressable
+            key={item.id}
+            onPress={() => onOpen(item)}
+            accessibilityRole="button"
+            accessibilityLabel={item.title}
+            hitSlop={6}
+            style={({ pressed }) => [
+              styles.captionCell,
+              { width: coverWidth },
+              pressed && styles.captionPressed,
+            ]}
+          >
+            <Text
+              style={[
+                styles.caption,
+                { fontSize: captionSize, lineHeight: Math.round(captionSize * 1.3) },
+              ]}
+              numberOfLines={2}
+              ellipsizeMode="tail"
+              maxFontSizeMultiplier={1.3}
+            >
+              {item.title}
+            </Text>
+          </Pressable>
         ))}
-        {spacerCount > 0 ? <View style={{ width: coverWidth }} /> : null}
-        {Array.from({ length: Math.max(0, spacerCount - 1) }).map((_, index) => (
+        {spacers.map((_, index) => (
           <View key={`caption-spacer-${index}`} style={{ width: coverWidth }} />
         ))}
       </View>
@@ -538,15 +588,6 @@ function StackBox({
   );
 }
 
-function Bookend({ height }: { height: number }) {
-  return (
-    <View style={[styles.bookend, { height }]}>
-      <View style={styles.bookendArm} />
-      <View style={styles.bookendBase} />
-    </View>
-  );
-}
-
 function ShelfPlank({ kind }: { kind: ShelfKind }) {
   const games = kind === 'games';
   return (
@@ -566,7 +607,14 @@ function ShelfPlank({ kind }: { kind: ShelfKind }) {
       ) : null}
       <View style={[styles.plankHighlight, games && styles.plankHighlightGame]} />
       <View style={[styles.plankInset, games && styles.plankInsetGame]} />
-      {games ? <View style={styles.plankFrontEdge} /> : null}
+      {games ? (
+        <View style={styles.plankFrontEdge} />
+      ) : (
+        <>
+          <View pointerEvents="none" style={styles.plankLipLight} />
+          <View pointerEvents="none" style={styles.plankLip} />
+        </>
+      )}
       <View style={[styles.plankBracketLeft, games && styles.plankBracketGame]} />
       <View style={[styles.plankBracketRight, games && styles.plankBracketGame]} />
       <LinearGradient
@@ -575,6 +623,18 @@ function ShelfPlank({ kind }: { kind: ShelfKind }) {
       />
     </View>
   );
+}
+
+/** Page-edge striations on the fore-edge. Percentages of the visible page block. */
+const PAGE_LINES = [7, 18, 29, 40, 51, 62, 73, 84, 94];
+
+/** Jacket aspect ratios learned from onLoad, keyed by URL, so remounts do not jump. */
+const BOOK_ASPECTS = new Map<string, number>();
+
+function cachedAspect(url?: string): number | undefined {
+  if (!url) return undefined;
+  const aspect = BOOK_ASPECTS.get(url);
+  return aspect && aspect > 0.55 && aspect < 0.9 ? aspect : undefined;
 }
 
 function BookCover({
@@ -586,16 +646,29 @@ function BookCover({
   width: number;
   onOpen: (item: CollectionItem) => void;
 }) {
-  const isGame = item.itemType === 'boardgame';
+  const [measured, setMeasured] = useState<{ url?: string; aspect?: number }>({});
+  const aspect =
+    cachedAspect(item.coverUrl) ??
+    (measured.url === item.coverUrl ? measured.aspect : undefined);
   const seed = hash(item.id);
-  const coverHeight = isGame
-    ? width * (0.86 + (seed % 4) * 0.07)
-    : width * (1.25 + (seed % 5) * 0.035);
-  const tilt = isGame ? ((seed % 3) - 1) * 0.12 : ((seed % 5) - 2) * 0.28;
-  const edge = isGame ? 7 : 3;
-  const innerWidth = width - edge;
-  const bodyHeight = coverHeight + (isGame ? 6 : 2);
-  const showSticker = isGame && width >= 92 && Boolean(item.players);
+  const fallbackRatio = 1.34 + (seed % 4) * 0.035;
+  const measuredRatio = aspect && aspect > 0 ? 1 / aspect : fallbackRatio;
+  const heightRatio = Math.max(1.18, Math.min(1.72, measuredRatio));
+
+  const rememberAspect = (next: number) => {
+    if (!Number.isFinite(next) || next <= 0.55 || next >= 0.9) return;
+    if (!item.coverUrl || BOOK_ASPECTS.get(item.coverUrl) === next) return;
+    BOOK_ASPECTS.set(item.coverUrl, next);
+    setMeasured((current) =>
+      current.url === item.coverUrl && current.aspect === next
+        ? current
+        : { url: item.coverUrl, aspect: next },
+    );
+  };
+  const coverHeight = width * heightRatio;
+  const tilt = ((seed % 5) - 2) * 0.2;
+  const pageThickness = Math.max(7, Math.min(14, width * 0.105));
+  const frontWidth = width - pageThickness;
 
   return (
     <Pressable
@@ -603,54 +676,75 @@ function BookCover({
       accessibilityRole="button"
       accessibilityLabel={item.title}
       style={({ pressed }) => [
-        { width, transform: [{ rotate: `${tilt}deg` }] },
+        { width, height: coverHeight, transform: [{ rotate: `${tilt}deg` }] },
         styles.coverPress,
         pressed && styles.coverPressed,
       ]}
     >
-      <View
-        style={[
-          styles.bookShadow,
-          isGame ? styles.gameBody : styles.bookBody,
-          { width, height: bodyHeight },
-        ]}
-      >
-        {isGame ? (
-          <>
-            <LinearGradient
-              colors={['#4A2E1B', '#2A180D', '#150C06']}
-              style={styles.gameSide}
+      <View style={[styles.bookShadow, { width, height: coverHeight }]}>
+        {/* The text block sits behind the cover board, inset at head and tail. */}
+        <View
+          pointerEvents="none"
+          style={[
+            styles.bookPages,
+            { left: frontWidth - 1, top: 5, bottom: 4 },
+          ]}
+        >
+          <LinearGradient
+            colors={['#EBDCBF', '#D4BE9B', '#AF8F65']}
+            locations={[0, 0.55, 1]}
+            style={StyleSheet.absoluteFill}
+          />
+          {PAGE_LINES.map((top, index) => (
+            <View
+              key={`page-line-${index}`}
+              style={[
+                styles.bookPageLine,
+                { top: `${top}%`, opacity: 0.62 + (index % 3) * 0.16 },
+              ]}
             />
-            <View style={styles.gameSideEdge} />
-            <View style={styles.gameTopEdge} />
-          </>
-        ) : null}
-        <View style={styles.coverClip}>
-          <CoverArt item={item} width={innerWidth} height={coverHeight} />
-          {isGame ? (
-            <>
-              <View pointerEvents="none" style={styles.gameGloss} />
-              <View pointerEvents="none" style={styles.gameLid} />
-              <View pointerEvents="none" style={styles.gameRim} />
-              {showSticker ? (
-                <View pointerEvents="none" style={styles.gameSticker}>
-                  <Text style={styles.gameStickerCount} numberOfLines={1}>
-                    {item.players}
-                  </Text>
-                  <Text style={styles.gameStickerLabel}>PLAYERS</Text>
-                </View>
-              ) : null}
-            </>
-          ) : (
-            <>
-              <View pointerEvents="none" style={styles.coverSpine} />
-              <View pointerEvents="none" style={styles.coverSpineBandTop} />
-              <View pointerEvents="none" style={styles.coverSpineBandBottom} />
-              <View pointerEvents="none" style={styles.coverSheen} />
-            </>
-          )}
+          ))}
+          <LinearGradient
+            colors={['rgba(255,255,255,0.12)', 'rgba(80,55,30,0.02)', 'rgba(30,18,8,0.42)']}
+            locations={[0, 0.48, 1]}
+            style={StyleSheet.absoluteFill}
+          />
+          <LinearGradient
+            colors={['rgba(62,42,22,0.24)', 'rgba(255,246,226,0.06)']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={StyleSheet.absoluteFill}
+          />
+          <View style={styles.bookPagesTop} />
+          <View style={styles.bookPagesBottom} />
+          <View style={styles.bookPagesEdge} />
         </View>
-        {isGame ? <View pointerEvents="none" style={styles.gameBottomEdge} /> : null}
+
+        {/* Full-bleed jacket. The board is the face; pages are not a matte. */}
+        <View
+          pointerEvents="none"
+          style={[styles.bookFace, { width: frontWidth, height: coverHeight }]}
+        >
+          <CoverArt
+            item={item}
+            width={frontWidth}
+            height={coverHeight}
+            onAspect={rememberAspect}
+          />
+          <LinearGradient
+            colors={['rgba(0,0,0,0.38)', 'rgba(0,0,0,0.10)']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={styles.bookHinge}
+          />
+          <LinearGradient
+            colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.30)']}
+            style={styles.bookBaseShade}
+          />
+          <View style={styles.bookTopEdge} />
+          <View style={styles.bookBottomEdge} />
+          <View style={styles.bookJoint} />
+        </View>
       </View>
     </Pressable>
   );
@@ -661,22 +755,38 @@ export function CoverArt({
   width,
   height,
   resizeMode = 'cover',
+  onAspect,
 }: {
   item: CollectionItem;
   width: number;
   height: number;
   resizeMode?: 'cover' | 'contain';
+  onAspect?: (aspect: number) => void;
 }) {
   const [failedUrl, setFailedUrl] = useState<string | undefined>(undefined);
   const failed = failedUrl !== undefined && failedUrl === item.coverUrl;
+  const source = useMemo(
+    () => (item.coverUrl ? { uri: item.coverUrl } : undefined),
+    [item.coverUrl],
+  );
 
   if (item.coverUrl && !failed) {
     return (
       <Image
-        source={{ uri: item.coverUrl }}
+        source={source}
         style={{ width, height }}
         resizeMode={resizeMode}
         onError={() => setFailedUrl(item.coverUrl)}
+        onLoad={
+          onAspect
+            ? (event) => {
+                const source = event.nativeEvent?.source;
+                if (source && source.width > 0 && source.height > 0) {
+                  onAspect(source.width / source.height);
+                }
+              }
+            : undefined
+        }
       />
     );
   }
