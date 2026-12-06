@@ -14,9 +14,9 @@ An Android/Expo scanner for role-playing games and tabletop games that adds item
 - EAN-13 / UPC / QR scanning with `expo-camera` (ML Kit on Android).
 - Direct `add-item` for barcodes Libib knows, using the collection's item type.
 - Per-collection lookup adapters, enabled and ordered independently:
-  - **RPG books** — ISBN lookup with the Spanish source shortcut, Open Library / Google Books and RPG retailers, quality-merged.
+  - **RPG books** — ISBN lookup with the Spanish source shortcut, Open Library, Goodreads, Amazon product art and RPG retailers, quality-merged.
   - **Tabletop games** — UPC/EAN lookup through GameUPC and Go-UPC, optional BoardGameGeek enrichment, and board game shops.
-- Cover selection across providers for both RPG books and tabletop games: a lightweight silhouette score prefers flat rectangular cover art over 3D box renders, product photos or banners, and crops white padding. Watermarked/placeholder covers are deprioritised. It runs after the review form is visible, so it adds no wait.
+- Cover selection across providers for both RPG books and tabletop games: a lightweight silhouette score prefers flat rectangular cover art over 3D box renders, product photos or banners, and crops white padding. Watermarked/placeholder covers are rejected at the source. It runs after the review form is visible, so it adds no wait.
 - A collection can enable one or several adapters. The ordered list is stored on the device, keyed by Libib collection id.
 - Pre-filled, editable review form with the fields for the winning item type (ISBN for books; UPC/EAN, players, play time and age group for board games).
 - Collection shelves: browse a collection as cover shelves or a compact index, loading 50 items at a time as you scroll and arranged server-side by title, creator, published year or recency.
@@ -36,6 +36,12 @@ The Python probes read credentials from the environment and are not part of the 
 export LIBIB_EMAIL=you@example.com
 export LIBIB_PASSWORD=...
 python tools/libib_probe.py --email "$LIBIB_EMAIL"
+```
+
+`tools/cover_lookup_probe.mjs` mirrors the RPG cover lookup (Spanish shortcut, Open Library, Goodreads, Amazon, DuckDuckGo and the image filters) for an ISBN, without the app:
+
+```bash
+node tools/cover_lookup_probe.mjs 9781565041332 9788484211747
 ```
 
 ## Notes

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -17,6 +17,7 @@ import { LibibError, uploadCover, type CoverFile, type LibibSession } from '../l
 import type { AdapterSettings, CoverCandidate } from '../adapters/types';
 import type { CollectionItem } from '../collection';
 import {
+  chooseCoverFromReviews,
   prepareLocalCover,
   reviewCoverCandidates,
   type CoverCandidateReview,
@@ -86,9 +87,14 @@ export function CoverPicker({
   const [preparing, setPreparing] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const selectionTouched = useRef(false);
+  const bestReview = useRef<CoverCandidateReview | null>(null);
 
   useEffect(() => {
     let active = true;
+
+    bestReview.current = null;
+    selectionTouched.current = false;
 
     itemCoverCandidates(item, {
       adapterIds,
@@ -100,10 +106,8 @@ export function CoverPicker({
         if (!active) return;
         setCandidates(next);
         setSearching(false);
-        if (next.some((candidate) => candidate.url === item.coverUrl)) {
+        if (item.coverUrl && next.some((candidate) => candidate.url === item.coverUrl)) {
           setSelectedUrl(item.coverUrl);
-        } else if (next[0]) {
-          setSelectedUrl(next[0].url);
         }
         if (!next.length) return;
 
@@ -113,10 +117,38 @@ export function CoverPicker({
           onReview: (review) => {
             if (!active) return;
             setReviews((current) => ({ ...current, [review.url]: review }));
+            if (selectionTouched.current || item.coverUrl) return;
+            if (!bestReview.current || review.score > bestReview.current.score) {
+              bestReview.current = review;
+              setSelectedUrl(review.url);
+            }
           },
-        }).catch(() => {
-          // The original URLs remain selectable even when scoring fails.
-        });
+        })
+          .then((completed) => {
+            if (!active || selectionTouched.current) return;
+
+            // Use the same quality decision as the automatic replacement:
+            // it keeps a good current cover, but replaces a banner/placeholder
+            // with the best real candidate. This is what makes "find covers"
+            // land on a Goodreads cover even when the item currently has a
+            // warning bar or a site placeholder.
+            const choice = chooseCoverFromReviews(completed, {
+              defaultUrl: item.coverUrl,
+            });
+            if (choice?.url) {
+              if (choice.url !== item.coverUrl) setSelectedUrl(choice.url);
+              return;
+            }
+
+            // If no candidate could be scored, keep the first raw URL
+            // selectable instead of leaving the picker without a preview.
+            if (!bestReview.current && !item.coverUrl && next[0]) {
+              setSelectedUrl(next[0].url);
+            }
+          })
+          .catch(() => {
+            // The original URLs remain selectable even when scoring fails.
+          });
       })
       .catch(() => {
         if (!active) return;
@@ -165,6 +197,7 @@ export function CoverPicker({
         setError('That image could not be read. Try another one.');
         return;
       }
+      selectionTouched.current = true;
       setLocal(prepared);
       setLocalSelected(true);
     } finally {
@@ -273,7 +306,7 @@ export function CoverPicker({
             ? selectedReview.analysis.crop
               ? 'Auto-cropped to remove the padding.'
               : 'Already a clean rectangle. No crop needed.'
-            : selectedUrl && candidates.length
+            : candidates.length
               ? 'Preparing a preview…'
               : knownIdentifier
                 ? 'No adapter covers found. Add an image from your device.'
@@ -371,7 +404,10 @@ export function CoverPicker({
               >
                 {local ? (
                   <Pressable
-                    onPress={() => setLocalSelected(true)}
+                    onPress={() => {
+                      selectionTouched.current = true;
+                      setLocalSelected(true);
+                    }}
                     accessibilityRole="button"
                     accessibilityLabel="Use your own image"
                     accessibilityState={{ selected: localSelected }}
@@ -398,6 +434,7 @@ export function CoverPicker({
                     <Pressable
                       key={candidate.url}
                       onPress={() => {
+                        selectionTouched.current = true;
                         setLocalSelected(false);
                         setSelectedUrl(candidate.url);
                         setError(null);

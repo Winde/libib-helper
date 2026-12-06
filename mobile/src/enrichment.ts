@@ -1,7 +1,12 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { amazonCoverUrl, amazonProductUrl } from './adapters/amazon';
 import { candidatesFromUrls, mergeCoverCandidates } from './adapters/covers';
 import type { CoverCandidate } from './adapters/types';
-import { lookupOpenLibraryByIsbn, type BookLookup } from './lookup';
+import {
+  lookupGoodreadsByIsbn,
+  lookupOpenLibraryByIsbn,
+  type BookLookup,
+} from './lookup';
 import { languageLabel } from './tags';
 
 export interface EnrichedBook {
@@ -31,6 +36,7 @@ interface SearchResult {
 
 const RPG_SHOPS = [
   'todostuslibros.com',
+  'quinto-elemento.es',
   // Spanish RPG publishers/shops: they usually publish an unwatermarked
   // front cover even when the ISBN databases only have a small one.
   'nosolorol.com',
@@ -210,7 +216,13 @@ interface ExtractedPage {
   language: string;
 }
 
-function extractPage(html: string, pageUrl: string, fallbackTitle: string, fallbackSnippet: string): ExtractedPage {
+function extractPage(
+  html: string,
+  pageUrl: string,
+  fallbackTitle: string,
+  fallbackSnippet: string,
+  expectedIsbn?: string,
+): ExtractedPage {
   const product = pickProduct(jsonLdItems(html)) ?? {};
   const rawOffers = product.offers;
   const offers = ((Array.isArray(rawOffers) ? rawOffers[0] : rawOffers) ?? {}) as Record<string, unknown>;
@@ -284,7 +296,7 @@ function extractPage(html: string, pageUrl: string, fallbackTitle: string, fallb
         .filter((src): src is string => Boolean(src))
         .filter(
           (src) =>
-            !/(fachada|logo|banner|sprite|icon|placeholder|pixel_gris|flyout|spinner|loading|transparent|blank|no[-_]?image|no[-_]?cover|1x1|piv|fallback|widget|cta|yourprime|baby-products|1500x150)/i.test(
+            !/(fachada|logo|banner|sprite|icon|placeholder|pixel_gris|flyout|spinner|loading|transparent|blank|no[-_]?image|no[-_]?cover|no[-_]?picture|1x1|piv|fallback|widget|cta|yourprime|baby-products|1500x150|warning[_ -]?bar|veleta|eltercerpiso|evento-|marcadas|nophoto|goodreads_wide|assets\/facebook)/i.test(
               src,
             ),
         )
@@ -292,8 +304,32 @@ function extractPage(html: string, pageUrl: string, fallbackTitle: string, fallb
     ),
   );
 
-  const image =
-    images.find((src) => /rainpos|product|cover|item|large|full/i.test(src)) ?? images[0];
+  let hostname = '';
+  try {
+    hostname = new URL(pageUrl).hostname.toLowerCase();
+  } catch {
+    // Keep the generic path when the page URL is malformed.
+  }
+  const isLibreriaProteo = /(^|\.)libreriaproteo\.com$/.test(hostname);
+  const isExpectedLibreriaCover = (src: string): boolean => {
+    const prefix = expectedIsbn?.replace(/\D/g, '').slice(0, 12);
+    if (!prefix) return false;
+    try {
+      const parsed = new URL(src);
+      if (!/(^|\.)libreriaproteo\.com$/i.test(parsed.hostname)) return false;
+      if (!/\/97[89]\d{9,10}\.(?:jpe?g|png)(?:\?|$)/i.test(parsed.pathname)) return false;
+      return src.includes(prefix);
+    } catch {
+      return false;
+    }
+  };
+
+  // Libreria Proteo's social image is the shop facade and its fallbacks are
+  // an IE upgrade banner and a decorative weather vane. Only the ISBN-named
+  // cover under /portadas/ is a real product image.
+  const image = isLibreriaProteo
+    ? images.find(isExpectedLibreriaCover)
+    : images.find((src) => /rainpos|product|cover|item|large|full/i.test(src)) ?? images[0];
 
   const price =
     (typeof offers.price === 'number' || typeof offers.price === 'string'
@@ -352,6 +388,8 @@ function isbn10From13(isbn13: string): string | undefined {
 
 function sourceRank(name: string): number {
   if (name === 'todostuslibros.com') return 4;
+  if (name === 'goodreads.com') return 3;
+  if (name === 'amazon.com') return 3;
   if (RPG_SHOPS.some((shop) => name.endsWith(shop))) return 3;
   if (name === 'openlibrary.org' || name === 'books.google.com') return 1;
   return 2;
@@ -359,8 +397,47 @@ function sourceRank(name: string): number {
 
 const WATERMARK_HINT = /(marcadas|watermark|watermarked|wm_)/i;
 
+/**
+ * CEGAL's `marcadas` images are not watermarked covers: for books without
+ * artwork they are a gray TODOSTUSLIBROS.COM placeholder. The other patterns
+ * are site "no photo" assets. A placeholder must never enter the candidate
+ * list, because the silhouette scorer rates a flat gray rectangle as a good
+ * cover.
+ */
+const PLACEHOLDER_COVER =
+  /(?:static\.cegal\.es\/imagenes\/marcadas\/|todostuslibros\.com\/img\/|marcadas|nophoto|no[-_]?cover|no[-_]?image|pixel_gris|blank_box|goodreads_wide|assets\/facebook)/i;
+
+function isPlaceholderCover(url?: string): boolean {
+  return Boolean(url && PLACEHOLDER_COVER.test(url));
+}
+
 function isWatermarkedCover(url?: string): boolean {
-  return Boolean(url && WATERMARK_HINT.test(url));
+  return Boolean(url && (WATERMARK_HINT.test(url) || isPlaceholderCover(url)));
+}
+
+/**
+ * Shops illustrate an RPG book with a perspective mockup that includes the
+ * spine, which is not a usable front cover. Amazon's main product image is a
+ * flat scan, so it is a good second opinion when the web layer only produced
+ * a single image. The result is a cover candidate, not a metadata source: the
+ * title and creators keep coming from the book providers and shops.
+ */
+async function lookupAmazonCover(isbn13: string): Promise<CoverCandidate | undefined> {
+  const isbn10 = isbn10From13(isbn13);
+  if (!isbn10) return undefined;
+
+  const html = await fetchText(amazonProductUrl(isbn10), 8000);
+  if (!html) return undefined;
+
+  const url = amazonCoverUrl(html);
+  if (!url || isWatermarkedCover(url)) return undefined;
+
+  return {
+    url,
+    source: 'amazon.com',
+    position: 0,
+    prior: coverSourcePrior('amazon.com', url),
+  };
 }
 
 function coverSourcePrior(name: string, url?: string): number {
@@ -373,6 +450,7 @@ function pageCoverCandidates(
 ): CoverCandidate[] {
   // One cover per page. Book galleries also contain footers, logos and back
   // covers; the useful comparison is between providers, not every image.
+  if (isPlaceholderCover(page.image)) return [];
   return candidatesFromUrls([page.image], sourceName, (url) =>
     coverSourcePrior(sourceName, url),
   );
@@ -402,7 +480,7 @@ function cleanTitle(value: string): string {
 
 function bookScore(book: EnrichedBook): number {
   let score = sourceRank(book.sourceName) * 10;
-  if (book.coverUrl) score += 30;
+  if (book.coverUrl && !isWatermarkedCover(book.coverUrl)) score += 30;
   if (book.creators) score += 15;
   if (book.publisher) score += 5;
   if (book.publishDate) score += 5;
@@ -411,8 +489,24 @@ function bookScore(book: EnrichedBook): number {
   return score;
 }
 
+function lookupSourceName(book: BookLookup): string {
+  if (book.source === 'openlibrary') return 'openlibrary.org';
+  if (book.source === 'goodreads') return 'goodreads.com';
+  return 'books.google.com';
+}
+
+function lookupSourceUrl(book: BookLookup, isbn13: string): string {
+  if (book.sourceUrl) return book.sourceUrl;
+  if (book.source === 'openlibrary') return `https://openlibrary.org/isbn/${isbn13}`;
+  if (book.source === 'goodreads') {
+    return `https://www.goodreads.com/book/isbn/${isbn13}`;
+  }
+  return `https://books.google.com/books?vid=ISBN${isbn13}`;
+}
+
 function fromLookup(book: BookLookup, isbn13: string): EnrichedBook {
-  const sourceName = book.source === 'openlibrary' ? 'openlibrary.org' : 'books.google.com';
+  const sourceName = lookupSourceName(book);
+  const coverUrl = isWatermarkedCover(book.coverUrl) ? undefined : book.coverUrl;
   return {
     title: book.title,
     creators: book.authors.join(', '),
@@ -420,14 +514,11 @@ function fromLookup(book: BookLookup, isbn13: string): EnrichedBook {
     publishDate: book.publishDate ?? '',
     description: book.description ?? '',
     price: '',
-    coverUrl: book.coverUrl,
-    coverCandidates: candidatesFromUrls([book.coverUrl], sourceName, (url) =>
+    coverUrl,
+    coverCandidates: candidatesFromUrls([coverUrl], sourceName, (url) =>
       coverSourcePrior(sourceName, url),
     ),
-    sourceUrl:
-      book.source === 'openlibrary'
-        ? `https://openlibrary.org/isbn/${isbn13}`
-        : `https://books.google.com/books?vid=ISBN${isbn13}`,
+    sourceUrl: lookupSourceUrl(book, isbn13),
     sourceName,
     isbn13,
     isbn10: isbn10From13(isbn13),
@@ -437,7 +528,11 @@ function fromLookup(book: BookLookup, isbn13: string): EnrichedBook {
 
 function mergeCandidates(candidates: EnrichedBook[], isbn13: string): EnrichedBook {
   const ranked = [...candidates].sort((a, b) => bookScore(b) - bookScore(a));
-  const primary = ranked.find((candidate) => candidate.title && candidate.coverUrl) ?? ranked[0];
+  const primary =
+    ranked.find(
+      (candidate) =>
+        candidate.title && candidate.coverUrl && !isWatermarkedCover(candidate.coverUrl),
+    ) ?? ranked[0];
   const cover =
     ranked.find(
       (candidate) =>
@@ -447,8 +542,7 @@ function mergeCandidates(candidates: EnrichedBook[], isbn13: string): EnrichedBo
     )?.coverUrl ??
     ranked.find(
       (candidate) => candidate.coverUrl && !isWatermarkedCover(candidate.coverUrl),
-    )?.coverUrl ??
-    ranked.find((candidate) => candidate.coverUrl)?.coverUrl;
+    )?.coverUrl;
   const creators = ranked.find((candidate) => candidate.creators)?.creators ?? '';
   const description =
     ranked
@@ -469,10 +563,11 @@ function mergeCandidates(candidates: EnrichedBook[], isbn13: string): EnrichedBo
     );
   const coverCandidates = mergeCoverCandidates(
     ...ranked.map((candidate) => candidate.coverCandidates),
-  );
+  ).filter((candidate) => !isWatermarkedCover(candidate.url));
   for (const candidate of ranked) {
     if (
       !candidate.coverUrl ||
+      isWatermarkedCover(candidate.coverUrl) ||
       coverCandidates.some((entry) => entry.url === candidate.coverUrl)
     ) {
       continue;
@@ -532,8 +627,10 @@ async function lookupSpanishIsbn(isbn13: string): Promise<EnrichedBook | null> {
   const html = await fetchText(url, 8000);
   if (!html) return null;
 
-  const page = extractPage(html, url, '', '');
-  if (!page.title || !page.image) return null;
+  const page = extractPage(html, url, '', '', isbn13);
+  if (!page.title) return null;
+
+  const coverUrl = isPlaceholderCover(page.image) ? undefined : page.image;
 
   return {
     title: page.title,
@@ -542,7 +639,7 @@ async function lookupSpanishIsbn(isbn13: string): Promise<EnrichedBook | null> {
     publishDate: page.published ? page.published.slice(0, 10) : '',
     description: page.description,
     price: page.price,
-    coverUrl: page.image,
+    coverUrl,
     coverCandidates: pageCoverCandidates(page, 'todostuslibros.com'),
     sourceUrl: url,
     sourceName: 'todostuslibros.com',
@@ -553,7 +650,7 @@ async function lookupSpanishIsbn(isbn13: string): Promise<EnrichedBook | null> {
   };
 }
 
-const CACHE_PREFIX = 'libib.enrichment.v4.';
+const CACHE_PREFIX = 'libib.enrichment.v6.';
 const GOOD_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const INCOMPLETE_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -586,17 +683,18 @@ async function searchWebCandidates(isbn13: string): Promise<EnrichedBook[]> {
   const results = await searchIsbn(isbn13);
   if (results.length === 0) return [];
 
-  // Prefer known RPG shops; a marketplace result is still useful when it is
-  // the only one, but it often carries a UI image instead of the cover.
-  const preferred = results.filter((result) => result.score > 0);
-  const selected = (preferred.length ? preferred : results).slice(0, 4);
+  // Known RPG shops are ranked first by the search, but they are not the only
+  // useful pages: a bookstore, eBay listing or Amazon page can carry the flat
+  // cover when the shop only has a perspective mockup. Take the top results
+  // overall instead of dropping every non-shop hit.
+  const selected = results.slice(0, 4);
 
   const pages = await Promise.all(
     selected.map(async (result) => {
       const html = await fetchText(result.url, 8000);
       if (!html) return null;
 
-      const page = extractPage(html, result.url, result.title, result.snippet);
+      const page = extractPage(html, result.url, result.title, result.snippet, isbn13);
       if (!page.title && !page.image) return null;
       return { result, page };
     }),
@@ -611,7 +709,7 @@ async function searchWebCandidates(isbn13: string): Promise<EnrichedBook[]> {
       publishDate: page.published ? page.published.slice(0, 10) : '',
       description: page.description || result.snippet,
       price: page.price,
-      coverUrl: page.image,
+      coverUrl: isPlaceholderCover(page.image) ? undefined : page.image,
       coverCandidates: pageCoverCandidates(page, result.host),
       sourceUrl: result.url,
       sourceName: result.host,
@@ -638,12 +736,29 @@ export async function resolveExternalBook(isbn13: string): Promise<EnrichedBook 
 
   let merged = candidates.length > 0 ? mergeCandidates(candidates, isbn13) : null;
 
-  // Web search is the expensive layer. Only spend it when the direct/ISBN
-  // providers did not give a retailer-quality cover plus core fields.
+  // Goodreads is the first fallback: it is cheap, gives an ISBN-exact book and
+  // often has a cover when the ISBN databases only know the title. Only when
+  // it cannot supply a usable cover do we spend the web search.
+  if (!isGoodEnough(merged)) {
+    const goodreads = await lookupGoodreadsByIsbn(isbn13);
+    if (goodreads) candidates.push(fromLookup(goodreads, isbn13));
+    if (candidates.length > 0) merged = mergeCandidates(candidates, isbn13);
+  }
+
   if (!isGoodEnough(merged)) {
     const webCandidates = await searchWebCandidates(isbn13);
     candidates.push(...webCandidates);
     if (candidates.length > 0) merged = mergeCandidates(candidates, isbn13);
+  }
+
+  // A single candidate is usually one shop's perspective mockup. Add Amazon's
+  // flat product scan so the cover picker has a real front cover to compare.
+  if (merged && (merged.coverCandidates?.length ?? 0) < 2) {
+    const amazon = await lookupAmazonCover(isbn13);
+    if (amazon) {
+      merged.coverCandidates = mergeCoverCandidates(merged.coverCandidates, [amazon]);
+      if (!merged.coverUrl) merged.coverUrl = amazon.url;
+    }
   }
 
   if (!merged) return null;

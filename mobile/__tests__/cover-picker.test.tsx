@@ -37,10 +37,14 @@ jest.mock('../src/shelves/coverCandidates', () => {
   };
 });
 
-jest.mock('../src/coverScore', () => ({
-  reviewCoverCandidates: jest.fn(async () => []),
-  prepareLocalCover: jest.fn(async () => null),
-}));
+jest.mock('../src/coverScore', () => {
+  const actual = jest.requireActual('../src/coverScore');
+  return {
+    ...actual,
+    reviewCoverCandidates: jest.fn(async () => []),
+    prepareLocalCover: jest.fn(async () => null),
+  };
+});
 
 jest.mock('../src/libib', () => {
   const actual = jest.requireActual('../src/libib');
@@ -207,6 +211,94 @@ describe('CoverPicker', () => {
       }),
     );
     expect(onUploaded).toHaveBeenCalledWith('file:///crop/alt.jpg');
+  });
+
+  it('preselects the highest-scoring review when the item has no cover', async () => {
+    const first = 'https://shop.example.com/first.jpg';
+    const best = 'https://shop.example.com/best.jpg';
+    mockCandidates.mockResolvedValue([
+      { ...candidate(first), source: 'first.example.com' },
+      { ...candidate(best), source: 'best.example.com' },
+    ]);
+    mockReview.mockImplementation(async (candidates, options) => {
+      const next = [
+        review({ url: first, source: 'first.example.com', score: 40 }),
+        review({
+          url: best,
+          source: 'best.example.com',
+          score: 95,
+          cover: { uri: 'file:///crop/best.jpg', name: 'best.jpg', type: 'image/jpeg' },
+          previewUrl: 'file:///crop/best.jpg',
+        }),
+      ];
+      next.forEach((entry) => options?.onReview?.(entry));
+      return next;
+    });
+    await renderPicker({ coverUrl: undefined });
+
+    expect(await screen.findByText('2 images found')).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText('Use cover from best.example.com').props.accessibilityState
+          ?.selected,
+      ).toBe(true),
+    );
+
+    await user.press(screen.getByLabelText('Use this cover'));
+    await waitFor(() =>
+      expect(mockUpload).toHaveBeenCalledWith(session, 'join-1', {
+        uri: 'file:///crop/best.jpg',
+        name: 'best.jpg',
+        type: 'image/jpeg',
+      }),
+    );
+  });
+
+  it('preselects a real cover over a junk current image', async () => {
+    const current = 'https://libib.example.com/current.jpg';
+    const best = 'https://shop.example.com/best.jpg';
+    mockCandidates.mockResolvedValue([
+      candidate(current),
+      { ...candidate(best), source: 'best.example.com' },
+    ]);
+    mockReview.mockImplementation(async (candidates, options) => {
+      const next = [
+        review({
+          url: current,
+          source: 'libib',
+          score: 34,
+          current: true,
+          analysis: { score: 20, aspect: 20 } as never,
+        }),
+        review({
+          url: best,
+          source: 'best.example.com',
+          score: 95,
+          cover: { uri: 'file:///crop/best.jpg', name: 'best.jpg', type: 'image/jpeg' },
+          previewUrl: 'file:///crop/best.jpg',
+        }),
+      ];
+      next.forEach((entry) => options?.onReview?.(entry));
+      return next;
+    });
+    await renderPicker();
+
+    expect(await screen.findByText('2 images found')).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText('Use cover from best.example.com').props.accessibilityState
+          ?.selected,
+      ).toBe(true),
+    );
+
+    await user.press(screen.getByLabelText('Use this cover'));
+    await waitFor(() =>
+      expect(mockUpload).toHaveBeenCalledWith(session, 'join-1', {
+        uri: 'file:///crop/best.jpg',
+        name: 'best.jpg',
+        type: 'image/jpeg',
+      }),
+    );
   });
 
   it('prepares and uploads an image from the photo library', async () => {

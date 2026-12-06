@@ -3,7 +3,7 @@ import type { EnrichedBook } from '../src/enrichment';
 import { resolveExternalBook } from '../src/enrichment';
 
 const mockFetch = jest.fn();
-const CACHE_PREFIX = 'libib.enrichment.v4.';
+const CACHE_PREFIX = 'libib.enrichment.v6.';
 const DAY = 24 * 60 * 60 * 1000;
 
 function okText(body: string) {
@@ -118,6 +118,64 @@ function retailerPage({
         <meta property="og:image" content="${image}" />
       </head>
       <body>${images.map((src) => `<img src="${src}" />`).join('')}</body>
+    </html>
+  `;
+}
+
+function goodreadsPage({
+  title = 'Wraith: The Oblivion',
+  author = 'Wraith Author',
+  image = 'https://m.media-amazon.com/images/S/compressed.photo.goodreads.com/books/1310359058i/738157.jpg',
+} = {}) {
+  return `
+    <html>
+      <head>
+        <meta property="og:title" content="${title}" />
+        <meta property="og:description" content="A long enough Goodreads description of this old RPG book." />
+        <meta property="og:image" content="${image}" />
+      </head>
+      <body>
+        <script type="application/ld+json">
+          { "@type": "Book", "name": "${title}", "author": [{ "name": "${author}" }] }
+        </script>
+      </body>
+    </html>
+  `;
+}
+
+function amazonPage({
+  hiRes = 'https://m.media-amazon.com/images/I/91j4KRCRw8L._AC_SL1500_.jpg',
+  landing,
+}: {
+  hiRes?: string;
+  landing?: string;
+} = {}) {
+  const landingMeta = landing ? `"landingImageUrl":"${landing}",` : '';
+  return `
+    <html>
+      <head><title>Amazon.com: D&amp;D: World of Warcraft (Alternate Cover)</title></head>
+      <body>
+        <script>
+          ${landingMeta}
+          'colorImages': { 'initial': A.$.parseJSON('[{"hiRes":"${hiRes}","thumb":"https://m.media-amazon.com/images/I/51LyE5hpaxL._AC_US40_.jpg"}]') }
+        </script>
+      </body>
+    </html>
+  `;
+}
+
+function shopMockupPage({
+  title = 'DND RPG WORLD OF WARCRAFT ALT COVER HC',
+  image = 'https://media.rainpos.com/12224/raw_2026_11_09T074912.415.jfif',
+} = {}) {
+  return `
+    <html>
+      <head>
+        <meta property="og:title" content="${title}" />
+        <meta property="og:description" content="A long enough shop description of the book." />
+        <meta property="og:image" content="https://media.rainpos.com/" />
+      </head>
+      <body><img src="${image}" /></body>
     </html>
   `;
 }
@@ -315,6 +373,140 @@ describe('ISBN providers', () => {
   });
 });
 
+describe('Goodreads fallback', () => {
+  it('uses a Goodreads cover when Open Library has a record but no cover', async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      const value = String(url);
+      if (value.includes('openlibrary.org')) {
+        return okJson(
+          openLibraryPayload({
+            'ISBN:9781565041332': {
+              title: 'Wraith',
+              authors: [{ name: 'Wraith Author' }],
+              cover: undefined,
+            },
+          }),
+        );
+      }
+      if (value.includes('goodreads.com/book/isbn/')) return okText(goodreadsPage());
+      return notFound();
+    });
+
+    const result = await resolveExternalBook('9781565041332');
+
+    expect(result).toMatchObject({
+      title: 'Wraith: The Oblivion',
+      creators: 'Wraith Author',
+      coverUrl:
+        'https://m.media-amazon.com/images/S/compressed.photo.goodreads.com/books/1310359058i/738157.jpg',
+      sourceName: 'goodreads.com',
+      sourceUrl: 'https://www.goodreads.com/book/isbn/9781565041332',
+    });
+    expect(result?.coverCandidates).toEqual([
+      expect.objectContaining({
+        url: 'https://m.media-amazon.com/images/S/compressed.photo.goodreads.com/books/1310359058i/738157.jpg',
+        source: 'goodreads.com',
+      }),
+    ]);
+    expect(
+      mockFetch.mock.calls.some(([url]) => String(url).includes('html.duckduckgo.com')),
+    ).toBe(false);
+  });
+
+  it('ignores the Goodreads social fallback and still searches the web', async () => {
+    const shopUrl = 'https://shop.example.com/book';
+    mockFetch.mockImplementation(async (url: string) => {
+      const value = String(url);
+      if (value.includes('openlibrary.org')) return okJson({});
+      if (value.includes('goodreads.com/book/isbn/')) {
+        return okText(
+          goodreadsPage({
+            image:
+              'https://s.gr-assets.com/assets/facebook/goodreads_wide-e23f6858b6bf20dcaf8493237a214a0e.png',
+          }),
+        );
+      }
+      if (value.includes('html.duckduckgo.com')) {
+        return okText(duckDuckGo([{ url: shopUrl }]));
+      }
+      if (value === shopUrl) return okText(retailerPage());
+      return notFound();
+    });
+
+    const result = await resolveExternalBook('9781565041332');
+    const urls = (result?.coverCandidates ?? []).map((candidate) => candidate.url);
+
+    expect(result?.coverUrl).toBe('https://shop.example.com/cover.jpg');
+    expect(urls).not.toEqual(
+      expect.arrayContaining([expect.stringContaining('gr-assets.com')]),
+    );
+    expect(
+      mockFetch.mock.calls.some(([url]) => String(url).includes('html.duckduckgo.com')),
+    ).toBe(true);
+  });
+});
+
+describe('shop image filtering', () => {
+  it('ignores libreriaproteo site chrome and uses the ISBN-named cover', async () => {
+    const pageUrl = 'https://www.libreriaproteo.com/libro/ver/1-book.html';
+    const realCover =
+      'https://www.libreriaproteo.com/portadas//1/5/2/0/2/9780306406152.JPG';
+    mockFetch.mockImplementation(async (url: string) => {
+      const value = String(url);
+      if (value.includes('html.duckduckgo.com')) {
+        return okText(duckDuckGo([{ url: pageUrl }]));
+      }
+      if (value === pageUrl) {
+        return okText(
+          retailerPage({
+            title: 'The Book',
+            image:
+              'https://www.libreriaproteo.com/Images/Web/ie8-panel/warning_bar_0000_us.jpg',
+            images: [
+              'https://www.libreriaproteo.com/portadas//veleta.JPG',
+              realCover,
+              'https://www.libreriaproteo.com/Documentos/Eventos/evento-2474.jpg',
+            ],
+          }),
+        );
+      }
+      return notFound();
+    });
+
+    const result = await resolveExternalBook('9780306406157');
+    expect(result?.coverUrl).toBe(realCover);
+    expect(result?.coverCandidates?.map((candidate) => candidate.url)).toEqual([realCover]);
+  });
+
+  it('does not turn libreriaproteo chrome into a cover', async () => {
+    const pageUrl = 'https://www.libreriaproteo.com/libro/ver/2-book.html';
+    mockFetch.mockImplementation(async (url: string) => {
+      const value = String(url);
+      if (value.includes('html.duckduckgo.com')) {
+        return okText(duckDuckGo([{ url: pageUrl }]));
+      }
+      if (value === pageUrl) {
+        return okText(
+          retailerPage({
+            title: 'The Book',
+            image:
+              'https://www.libreriaproteo.com/Images/Web/ie8-panel/warning_bar_0000_us.jpg',
+            images: [
+              'https://www.libreriaproteo.com/portadas//veleta.JPG',
+              'https://www.libreriaproteo.com/Documentos/Eventos/evento-2474.jpg',
+            ],
+          }),
+        );
+      }
+      return notFound();
+    });
+
+    const result = await resolveExternalBook('9780306406157');
+    expect(result?.coverUrl).toBeUndefined();
+    expect(result?.coverCandidates).toEqual([]);
+  });
+});
+
 describe('Spanish ISBN shortcut', () => {
   it('uses todostuslibros before the general web search', async () => {
     mockFetch.mockImplementation(async (url: string) => {
@@ -400,8 +592,9 @@ describe('Spanish ISBN shortcut', () => {
     expect(await resolveExternalBook(SPANISH_ISBN)).toBeNull();
   });
 
-  it('prefers an unwatermarked cover when todostuslibros only has a marked one', async () => {
+  it('does not add a todostuslibros watermark placeholder as a candidate', async () => {
     const shopUrl = 'https://shop.example.com/book';
+    const marked = 'https://static.cegal.es/imagenes/marcadas/9788494/book.gif';
     mockFetch.mockImplementation(async (url: string) => {
       const value = String(url);
       if (value.includes('busquedas')) return okText(todostuslibrosSearch());
@@ -409,7 +602,7 @@ describe('Spanish ISBN shortcut', () => {
         return okText(
           todostuslibrosProduct().replace(
             'https://www.todostuslibros.com/cover.jpg',
-            'https://static.cegal.es/imagenes/marcadas/9788494/book.gif',
+            marked,
           ),
         );
       }
@@ -426,12 +619,8 @@ describe('Spanish ISBN shortcut', () => {
     const urls = (result?.coverCandidates ?? []).map((candidate) => candidate.url);
 
     expect(result?.coverUrl).toBe('https://shop.example.com/cover.jpg');
-    expect(urls).toEqual(
-      expect.arrayContaining([
-        'https://static.cegal.es/imagenes/marcadas/9788494/book.gif',
-        'https://shop.example.com/cover.jpg',
-      ]),
-    );
+    expect(urls).toContain('https://shop.example.com/cover.jpg');
+    expect(urls).not.toContain(marked);
     expect(
       mockFetch.mock.calls.some(([url]) => String(url).includes('html.duckduckgo.com')),
     ).toBe(true);
@@ -608,5 +797,93 @@ describe('web search layer', () => {
 
     const result = await resolveExternalBook('9780306406157');
     expect(result?.sources).toEqual([{ name: 'shop.example.com', url: first }]);
+  });
+
+  it('uses non-shop results even when a preferred shop is present', async () => {
+    const shopUrl = 'https://www.just4fun.ca/shop/ROLEPLAYING-GAMES/DND/p/book.htm';
+    const bookstoreUrl = 'https://books.example.com/9780306406157';
+    mockFetch.mockImplementation(async (url: string) => {
+      const value = String(url);
+      if (value.includes('openlibrary.org')) return okJson({});
+      if (value.includes('goodreads.com/book/isbn/')) return notFound();
+      if (value.includes('html.duckduckgo.com')) {
+        return okText(duckDuckGo([{ url: shopUrl }, { url: bookstoreUrl }]));
+      }
+      if (value === shopUrl) {
+        return okText(
+          retailerPage({ image: 'https://media.rainpos.com/12224/angled.jfif' }),
+        );
+      }
+      if (value === bookstoreUrl) {
+        return okText(
+          retailerPage({ image: 'https://books.example.com/flat-cover.jpg' }),
+        );
+      }
+      return notFound();
+    });
+
+    const result = await resolveExternalBook('9780306406157');
+    const urls = (result?.coverCandidates ?? []).map((candidate) => candidate.url);
+
+    expect(urls).toEqual(
+      expect.arrayContaining([
+        'https://media.rainpos.com/12224/angled.jfif',
+        'https://books.example.com/flat-cover.jpg',
+      ]),
+    );
+    expect(mockFetch.mock.calls.some(([url]) => String(url) === bookstoreUrl)).toBe(true);
+  });
+});
+
+describe('flat cover fallback', () => {
+  it('adds the Amazon scan when the only web result is a shop mockup', async () => {
+    const shopUrl =
+      'https://www.just4fun.ca/shop/ROLEPLAYING-GAMES/DND/p/DND-RPG-WORLD-OF-WARCRAFT-ALT-COVER-HC.htm';
+    const mockup = 'https://media.rainpos.com/12224/raw_2026_11_09T074912.415.jfif';
+    const flat = 'https://m.media-amazon.com/images/I/91j4KRCRw8L._AC_SL1500_.jpg';
+
+    mockFetch.mockImplementation(async (url: string) => {
+      const value = String(url);
+      if (value.includes('openlibrary.org')) return okJson({});
+      if (value.includes('goodreads.com/book/isbn/')) return notFound();
+      if (value.includes('html.duckduckgo.com')) {
+        return okText(duckDuckGo([{ url: shopUrl }]));
+      }
+      if (value === shopUrl) return okText(shopMockupPage());
+      if (value === 'https://www.amazon.com/dp/0786970111') return okText(amazonPage());
+      return notFound();
+    });
+
+    const result = await resolveExternalBook('9780786970117');
+    const candidates = result?.coverCandidates ?? [];
+
+    expect(candidates.map((candidate) => candidate.url)).toEqual([mockup, flat]);
+    expect(candidates[1]).toMatchObject({
+      source: 'amazon.com',
+      position: 0,
+    });
+    expect(result?.title).toBe('DND RPG WORLD OF WARCRAFT ALT COVER HC');
+  });
+
+  it('does not call Amazon when there are already two covers', async () => {
+    const first = 'https://one.example.com/cover.jpg';
+    const second = 'https://two.example.com/cover.jpg';
+    mockFetch.mockImplementation(async (url: string) => {
+      const value = String(url);
+      if (value.includes('openlibrary.org')) return okJson({});
+      if (value.includes('goodreads.com/book/isbn/')) return notFound();
+      if (value.includes('html.duckduckgo.com')) {
+        return okText(duckDuckGo([{ url: first }, { url: second }]));
+      }
+      if (value === first) return okText(retailerPage({ image: first }));
+      if (value === second) return okText(retailerPage({ image: second }));
+      return notFound();
+    });
+
+    await resolveExternalBook('9780306406157');
+
+    expect(
+      mockFetch.mock.calls.some(([url]) => String(url).includes('amazon.com')),
+    ).toBe(false);
   });
 });

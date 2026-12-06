@@ -140,6 +140,25 @@ describe('extractPage', () => {
     expect(page(html).image).toBe('https://shop.example.com/img/product-large.webp?x=1');
   });
 
+  it('drops shop chrome and placeholder images', () => {
+    const html = `
+      <html>
+        <head>
+          <meta property="og:image" content="https://www.libreriaproteo.com/Images/Web/ie8-panel/warning_bar_0000_us.jpg" />
+        </head>
+        <body>
+          <img src="https://www.libreriaproteo.com/portadas//veleta.JPG" />
+          <img src="https://www.libreriaproteo.com/Documentos/Eventos/evento-2474.jpg" />
+          <img src="https://static.cegal.es/imagenes/marcadas/9788484/978848421174.gif" />
+          <img src="https://s.gr-assets.com/assets/facebook/goodreads_wide-e23f6858b6bf20dcaf8493237a214a0e.png" />
+          <img src="https://shop.example.com/real-cover.jpg" />
+        </body>
+      </html>
+    `;
+
+    expect(page(html).image).toBe('https://shop.example.com/real-cover.jpg');
+  });
+
   it('reads price and date fallbacks from meta tags', () => {
     const html = `
       <html>

@@ -331,7 +331,7 @@ export function extractPage(
         .filter((src): src is string => Boolean(src))
         .filter(
           (src) =>
-            !/(fachada|logo|banner|sprite|icon|placeholder|pixel_gris|flyout|spinner|loading|transparent|blank|no[-_]?image|no[-_]?cover|1x1|piv|fallback|widget|cta|yourprime|baby-products|1500x150)/i.test(
+            !/(fachada|logo|banner|sprite|icon|placeholder|pixel_gris|flyout|spinner|loading|transparent|blank|no[-_]?image|no[-_]?cover|no[-_]?picture|1x1|piv|fallback|widget|cta|yourprime|baby-products|1500x150|warning[_ -]?bar|veleta|eltercerpiso|evento-|marcadas|nophoto|goodreads_wide|assets\/facebook)/i.test(
               src,
             ),
         )

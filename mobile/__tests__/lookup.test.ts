@@ -1,4 +1,8 @@
-import { lookupByIsbn, lookupOpenLibraryByIsbn } from '../src/lookup';
+import {
+  lookupByIsbn,
+  lookupGoodreadsByIsbn,
+  lookupOpenLibraryByIsbn,
+} from '../src/lookup';
 
 const mockFetch = jest.fn();
 
@@ -8,6 +12,44 @@ function jsonResponse(body: unknown, ok = true, status = 200) {
     status,
     json: jest.fn(async () => body),
   };
+}
+
+function pageResponse(body: string, url = 'https://www.goodreads.com/book/show/1.Book') {
+  return {
+    ok: true,
+    status: 200,
+    url,
+    text: jest.fn(async () => body),
+  };
+}
+
+function goodreadsPage({
+  title = 'Changeling: The Dreaming',
+  authors = ['Sam Chupp', 'Leif Jones'],
+  image = 'https://m.media-amazon.com/images/S/compressed.photo.goodreads.com/books/1388616427i/19893.jpg',
+  description = 'A long enough description of the book from Goodreads.',
+} = {}) {
+  return `
+    <html>
+      <head>
+        <meta property="og:title" content="${title}" />
+        <meta property="og:description" content="${description}" />
+        <meta property="og:image" content="${image}" />
+      </head>
+      <body>
+        <script type="application/ld+json">
+          {
+            "@type": "Book",
+            "name": "${title}",
+            "author": [${authors
+              .map((name) => `{ "@type": "Person", "name": "${name}" }`)
+              .join(', ')}],
+            "isbn": "9781565047006"
+          }
+        </script>
+      </body>
+    </html>
+  `;
 }
 
 const openLibraryPayload = {
@@ -159,5 +201,88 @@ describe('lookupOpenLibraryByIsbn', () => {
     mockFetch.mockResolvedValue(jsonResponse({}));
     expect(await lookupOpenLibraryByIsbn('9780306406157')).toBeNull();
     expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('lookupGoodreadsByIsbn', () => {
+  it('maps the book JSON-LD, authors and cover from the Goodreads page', async () => {
+    mockFetch.mockResolvedValue(
+      pageResponse(goodreadsPage(), 'https://www.goodreads.com/book/show/19893.Changeling'),
+    );
+
+    expect(await lookupGoodreadsByIsbn('9781565047006')).toEqual({
+      title: 'Changeling: The Dreaming',
+      authors: ['Sam Chupp', 'Leif Jones'],
+      publisher: undefined,
+      publishDate: undefined,
+      coverUrl:
+        'https://m.media-amazon.com/images/S/compressed.photo.goodreads.com/books/1388616427i/19893.jpg',
+      description: 'A long enough description of the book from Goodreads.',
+      source: 'goodreads',
+      sourceUrl: 'https://www.goodreads.com/book/show/19893.Changeling',
+    });
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://www.goodreads.com/book/isbn/9781565047006',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Accept: 'text/html,application/xhtml+xml',
+        }),
+      }),
+    );
+  });
+
+  it('does not treat Goodreads social or no-photo assets as covers', async () => {
+    mockFetch.mockResolvedValue(
+      pageResponse(
+        goodreadsPage({
+          image:
+            'https://s.gr-assets.com/assets/facebook/goodreads_wide-e23f6858b6bf20dcaf8493237a214a0e.png',
+        }),
+      ),
+    );
+
+    const result = await lookupGoodreadsByIsbn('9781565047006');
+    expect(result?.coverUrl).toBeUndefined();
+    expect(result?.title).toBe('Changeling: The Dreaming');
+  });
+
+  it('returns null when Goodreads has no book page', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 404,
+      text: jest.fn(async () => 'Page not found'),
+    });
+
+    expect(await lookupGoodreadsByIsbn('9780000000000')).toBeNull();
+  });
+
+  it('ignores a robot-check page', async () => {
+    mockFetch.mockResolvedValue(
+      pageResponse(
+        '<html><head><title>Robot Check</title></head><body>Please confirm you are not a robot.</body></html>',
+      ),
+    );
+
+    expect(await lookupGoodreadsByIsbn('9781565047006')).toBeNull();
+  });
+
+  it('falls back to og:title and og:image when JSON-LD is missing', async () => {
+    mockFetch.mockResolvedValue(
+      pageResponse(`
+        <html>
+          <head>
+            <meta property="og:title" content="Fallback Title" />
+            <meta property="og:image" content="https://images.example.com/cover.jpg" />
+          </head>
+        </html>
+      `),
+    );
+
+    expect(await lookupGoodreadsByIsbn('9780306406157')).toMatchObject({
+      title: 'Fallback Title',
+      authors: [],
+      coverUrl: 'https://images.example.com/cover.jpg',
+      source: 'goodreads',
+    });
   });
 });
