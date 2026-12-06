@@ -22,3 +22,23 @@ jest.mock('expo-secure-store', () => {
     __store: store,
   };
 });
+
+// Skia is a native renderer; tests only need the component tree to mount.
+jest.mock('@shopify/react-native-skia', () => {
+  const Null = () => null;
+  const makePath = () => ({
+    moveTo: () => undefined,
+    lineTo: () => undefined,
+    close: () => undefined,
+  });
+  return {
+    Canvas: Null,
+    ImageShader: Null,
+    Oval: Null,
+    Path: Null,
+    RadialGradient: Null,
+    Vertices: Null,
+    useImage: () => null,
+    Skia: { Path: { Polygon: makePath } },
+  };
+});

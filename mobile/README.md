@@ -54,23 +54,20 @@ Cost is controlled inside the RPG pipeline (`src/enrichment.ts`): one direct pro
 - **BoardGameGeek** requires a registered application token (`https://boardgamegeek.com/applications`). With a token the adapter fills designers, publishers, player count, play time, minimum age and the high-resolution per-edition box art. Without it, GameUPC/Go-UPC still supply title, year, cover and description where available, and shops can supply description/price.
 
 
-## Run on a phone (no build)
+## Run on a phone (development build)
 
-1. Install **Expo Go** from the Play Store.
-2. Put the phone on the same Wi-Fi as the dev machine.
-3. From this folder:
+The shelf renders its books with `@shopify/react-native-skia`, a native module
+that Expo Go does not bundle. Use a development build or the preview APK from a
+release instead of Expo Go:
 
-   ```bash
-   npx.cmd expo start --lan
-   ```
+1. Install the preview APK from the latest GitHub release, or run
+   `npx.cmd expo run:android` with an Android SDK on this machine.
+2. Put the phone on the same Wi-Fi as the dev machine and start Metro with
+   `npx.cmd expo start --dev-client`.
+3. Open the installed app.
 
-4. In Expo Go choose **Enter URL manually** and open:
-
-   ```
-   exp://192.168.1.98:8081
-   ```
-
-If the phone cannot connect, allow Node.js through the Windows firewall for private networks, or use `npx.cmd expo start --tunnel`.
+If the phone cannot connect, allow Node.js through the Windows firewall for
+private networks, or use `npx.cmd expo start --tunnel`.
 
 ## Tests
 

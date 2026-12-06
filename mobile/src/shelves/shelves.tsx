@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { typeLabel, type CollectionItem, type CollectionStats } from '../collection';
@@ -18,6 +18,7 @@ import {
 } from './gameShelf';
 import { cachedSpineColor, loadSpineColor } from './spineColor';
 import { styles } from './styles';
+import { SkiaBook } from './SkiaBook';
 
 export function RoomBackground({ kind }: { kind: ShelfKind }) {
   const games = kind === 'games';
@@ -676,30 +677,23 @@ function BookCover({
       active = false;
     };
   }, [item.coverUrl]);
-  const seed = hash(item.id);
-  const fallbackRatio = 1.34 + (seed % 4) * 0.035;
-  const measuredRatio = aspect && aspect > 0 ? 1 / aspect : fallbackRatio;
-  const heightRatio = Math.max(1.18, Math.min(1.72, measuredRatio));
 
-  const rememberAspect = (next: number) => {
-    if (!Number.isFinite(next) || next <= 0.55 || next >= 0.9) return;
-    if (!item.coverUrl || BOOK_ASPECTS.get(item.coverUrl) === next) return;
-    BOOK_ASPECTS.set(item.coverUrl, next);
-    setMeasured((current) =>
-      current.url === item.coverUrl && current.aspect === next
-        ? current
-        : { url: item.coverUrl, aspect: next },
-    );
-  };
-  const spineWidth = Math.max(9, Math.min(18, width * 0.12));
-  const topDepth = Math.max(4, Math.min(8, width * 0.055));
-  const coverWidth = width - spineWidth;
-  const coverHeight = coverWidth * heightRatio;
-  const bookHeight = coverHeight + topDepth;
-  // The spine and the top page face share this depth vector. The cover stays square.
-  const topAngle = (Math.atan2(spineWidth, topDepth) * 180) / Math.PI;
-  const spineAngle = (Math.atan2(topDepth, spineWidth) * 180) / Math.PI;
-  const tilt = ((seed % 5) - 2) * 0.2;
+  const seed = hash(item.id);
+  const tilt = ((seed % 5) - 2) * 0.16;
+
+  const rememberAspect = useCallback(
+    (next: number) => {
+      if (!Number.isFinite(next) || next <= 0.55 || next >= 0.9) return;
+      if (!item.coverUrl || BOOK_ASPECTS.get(item.coverUrl) === next) return;
+      BOOK_ASPECTS.set(item.coverUrl, next);
+      setMeasured((current) =>
+        current.url === item.coverUrl && current.aspect === next
+          ? current
+          : { url: item.coverUrl, aspect: next },
+      );
+    },
+    [item.coverUrl],
+  );
 
   return (
     <Pressable
@@ -707,122 +701,18 @@ function BookCover({
       accessibilityRole="button"
       accessibilityLabel={item.title}
       style={({ pressed }) => [
-        { width, height: bookHeight, transform: [{ rotate: `${tilt}deg` }], zIndex: 1 },
+        { width, transform: [{ rotate: `${tilt}deg` }], zIndex: 1 },
         styles.coverPress,
         pressed && styles.coverPressed,
       ]}
     >
-      <View style={[styles.bookShadow, { width, height: bookHeight }]}>
-        {/* Top page face. Same depth vector as the spine. */}
-        <View
-          pointerEvents="none"
-          style={[
-            styles.bookTopFace,
-            {
-              width: coverWidth,
-              height: topDepth,
-              transformOrigin: 'left top',
-              transform: [{ skewX: `${topAngle}deg` }],
-            },
-          ]}
-        >
-          <View style={styles.bookTopFacePages}>
-            <LinearGradient
-              colors={['#F5EAD4', '#DCC7A7', '#B99A72']}
-              locations={[0, 0.55, 1]}
-              style={StyleSheet.absoluteFill}
-            />
-            <View style={[styles.bookTopFacePageLine, { top: '20%' }]} />
-            <View style={[styles.bookTopFacePageLine, { top: '42%' }]} />
-            <View style={[styles.bookTopFacePageLine, { top: '64%' }]} />
-            <View style={[styles.bookTopFacePageLine, { top: '86%' }]} />
-          </View>
-          <View style={styles.bookTopFaceEdge} />
-          <View style={styles.bookTopFaceBack} />
-        </View>
-
-        {/* Solid board spine, sharing the depth vector with the top face. */}
-        <View
-          pointerEvents="none"
-          style={[
-            styles.bookSpine,
-            {
-              width: spineWidth,
-              height: coverHeight,
-              backgroundColor: spineColor ?? '#2A1B12',
-              transformOrigin: 'left top',
-              transform: [{ skewY: `${spineAngle}deg` }],
-            },
-          ]}
-        >
-          <LinearGradient
-            colors={['rgba(0,0,0,0.42)', 'rgba(255,255,255,0.10)', 'rgba(0,0,0,0.30)']}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 0 }}
-            style={styles.bookSpineShade}
-          />
-          <LinearGradient
-            colors={['rgba(255,255,255,0.06)', 'rgba(0,0,0,0)', 'rgba(0,0,0,0.18)']}
-            locations={[0, 0.42, 1]}
-            style={styles.bookSpineVerticalShade}
-          />
-          <LinearGradient
-            colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.30)']}
-            style={styles.bookSpineBaseShade}
-          />
-          <View style={styles.bookSpineOuter} />
-          <View style={styles.bookSpineTop} />
-          <View style={styles.bookSpineBottom} />
-          <View style={styles.bookSpineHeadband} />
-          <View style={styles.bookSpineTailband} />
-          <View style={styles.bookSpineJoint} />
-          <View style={styles.bookSpineTitleWrap}>
-            <Text
-              style={[styles.bookSpineTitle, { width: coverHeight }]}
-              numberOfLines={1}
-              maxFontSizeMultiplier={1.1}
-            >
-              {item.title}
-            </Text>
-          </View>
-        </View>
-
-        {/* Square jacket, no perspective warp. */}
-        <View
-          pointerEvents="none"
-          style={[
-            styles.bookFace,
-            { left: spineWidth, top: topDepth, width: coverWidth, height: coverHeight },
-          ]}
-        >
-          <CoverArt
-            item={item}
-            width={coverWidth}
-            height={coverHeight}
-            onAspect={rememberAspect}
-          />
-          <LinearGradient
-            colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.30)']}
-            style={styles.bookBaseShade}
-          />
-          <View style={styles.bookTopEdge} />
-          <View style={styles.bookBottomEdge} />
-          <View style={styles.bookRightEdge} />
-          <View style={styles.bookRightEdgeLight} />
-        </View>
-        <LinearGradient
-          colors={['rgba(0,0,0,0.30)', 'rgba(0,0,0,0)']}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 0 }}
-          style={[styles.bookSpineCast, { left: spineWidth, top: topDepth, height: coverHeight }]}
-        />
-        <View
-          style={[styles.bookSpineHingeLight, { left: spineWidth, top: topDepth, height: coverHeight }]}
-        />
-        <View
-          style={[styles.bookHingeStrip, { left: spineWidth, top: topDepth, height: coverHeight }]}
-        />
-      </View>
+      <SkiaBook
+        item={item}
+        width={width}
+        aspect={aspect}
+        spineColor={spineColor ?? coverPalette(item.title).bottom}
+        onAspect={rememberAspect}
+      />
     </Pressable>
   );
 }
