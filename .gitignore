@@ -19,3 +19,6 @@ Thumbs.db
 mobile/qr-expo.png
 mobile/dist/
 mobile/.expo/
+
+# Local cover-rendering lab (not shipped)
+/mockups/
