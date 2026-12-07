@@ -418,19 +418,30 @@ describe('planGameBay', () => {
     }
   });
 
-  it('fans covers out and tucks one spine in', () => {
+  it('fans covers out without hiding any of them', () => {
     const plan = planGameBay(ITEMS, 4, 'faceOut');
     expect(plan.specs).toHaveLength(3);
-    expect(Math.abs(Math.sin(plan.specs[0].turn ?? 0))).toBeLessThan(0.3);
-    expect(Math.abs(Math.sin(plan.specs[2].turn ?? 0))).toBeGreaterThan(0.9);
+    const yaw = plan.camera.yaw;
+    for (const item of plan.specs) {
+      const relative = (item.turn ?? 0) - yaw;
+      expect(Math.abs(relative)).toBeLessThan(15 * DEG);
+      expect(Math.abs(Math.cos(relative))).toBeGreaterThan(0.7);
+    }
+    expect(plan.specs[0].turn).not.toBe(plan.specs[2].turn);
     expect(plan.specs.every((item) => (item.mode ?? 'upright') === 'upright')).toBe(true);
   });
 
-  it('turns a spine row edge-on with one cover pulled out', () => {
+  it('turns a row without losing the covers', () => {
     const plan = planGameBay(ITEMS, 5, 'spineRow');
     expect(plan.specs).toHaveLength(4);
-    const edgeOn = plan.specs.filter((item) => Math.abs(Math.sin(item.turn ?? 0)) > 0.9);
-    expect(edgeOn.length).toBeGreaterThanOrEqual(3);
+    const yaw = plan.camera.yaw;
+    const turned = plan.specs.filter(
+      (item) => Math.abs((item.turn ?? 0) - yaw) > 25 * DEG,
+    );
+    expect(turned.length).toBeGreaterThanOrEqual(1);
+    for (const item of plan.specs) {
+      expect(Math.abs(Math.cos((item.turn ?? 0) - yaw))).toBeGreaterThan(0.5);
+    }
     const x = plan.specs.map((item) => item.x ?? 0);
     for (let index = 1; index < x.length; index += 1) {
       expect(x[index]).toBeGreaterThan(x[index - 1]);
@@ -455,13 +466,20 @@ describe('planGameBay', () => {
     expect(plan.specs).toHaveLength(5);
   });
 
-  it('stacks flat boxes without reusing a ground shadow', () => {
+  it('stacks flat boxes in a fan so every cover keeps an edge', () => {
     const plan = planGameBay(ITEMS, 6, 'flatStack');
     expect(plan.specs).toHaveLength(3);
     expect(plan.specs.every((item) => item.mode === 'flat')).toBe(true);
     const ys = plan.specs.map((item) => item.y ?? 0);
     expect(ys.filter((value) => Math.abs(value) < 1e-9)).toHaveLength(1);
     expect(new Set(ys).size).toBe(3);
+    const stacked = [...plan.specs].sort((a, b) => (b.y ?? 0) - (a.y ?? 0));
+    expect(stacked[0].x ?? 0).toBeLessThan(0);
+    expect(stacked[1].x ?? 0).toBeGreaterThan(0);
+    expect(stacked[2].x ?? 0).toBeLessThan(0);
+    const turns = plan.specs.map((item) => item.turn ?? 0);
+    expect(Math.max(...turns.map(Math.abs))).toBeLessThan(10 * DEG);
+    expect(new Set(turns.map((turn) => turn.toFixed(3))).size).toBe(3);
 
     const scene = buildGameBay({
       specs: plan.specs,
@@ -473,20 +491,46 @@ describe('planGameBay', () => {
     expect(scene.prims.some((prim) => prim.kind === 'textured')).toBe(true);
   });
 
-  it('leans every box back a little', () => {
+  it('keeps a cover visible in every curated pose', () => {
+    for (const mode of modes) {
+      const plan = planGameBay(ITEMS.slice(0, 3), 21, mode);
+      expect(plan.specs.length).toBe(3);
+      const yaw = plan.camera.yaw;
+      for (const item of plan.specs) {
+        if (item.mode === 'flat') continue;
+        expect(Math.abs(Math.cos((item.turn ?? 0) - yaw))).toBeGreaterThan(0.5);
+      }
+    }
+  });
+
+  it('puts every box in a stepped three-quarter profile', () => {
     const plan = planGameBay(ITEMS, 8, 'lean');
-    expect(plan.specs.length).toBeGreaterThan(1);
+    expect(plan.specs).toHaveLength(3);
+    const yaw = plan.camera.yaw;
+    const angles = plan.specs.map((item) => ((item.turn ?? 0) - yaw) / DEG);
+    for (const angle of angles) {
+      expect(angle).toBeGreaterThan(15);
+      expect(angle).toBeLessThan(50);
+      expect(Math.cos(angle * DEG)).toBeGreaterThan(0.6);
+    }
+    expect(new Set(angles.map((angle) => angle.toFixed(2))).size).toBe(3);
     for (const item of plan.specs) {
       expect(item.lean ?? 0).toBeGreaterThan(0);
     }
   });
 
-  it('pairs two boxes with opposite turns and tucks the third in edge-on', () => {
+  it('pairs two covers with the third pulled forward', () => {
     const plan = planGameBay(ITEMS, 9, 'duo');
     expect(plan.specs).toHaveLength(3);
-    expect(Math.sign(plan.specs[0].turn ?? 0)).toBe(-1);
-    expect(Math.sign(plan.specs[1].turn ?? 0)).toBe(1);
-    expect(Math.abs(Math.sin(plan.specs[2].turn ?? 0))).toBeGreaterThan(0.9);
+    const yaw = plan.camera.yaw;
+    const first = (plan.specs[0].turn ?? 0) - yaw;
+    const second = (plan.specs[2].turn ?? 0) - yaw;
+    expect(Math.sign(first)).toBe(-Math.sign(second));
+    expect(Math.abs(first)).toBeGreaterThan(15 * DEG);
+    expect(Math.abs(plan.specs[1].z ?? 0)).toBeGreaterThan(0.05);
+    for (const item of plan.specs) {
+      expect(Math.abs(Math.cos((item.turn ?? 0) - yaw))).toBeGreaterThan(0.7);
+    }
   });
 
   it('works for a single box in every mode', () => {

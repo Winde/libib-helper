@@ -1066,63 +1066,76 @@ export function planGameBay(
   normalizePlanned(planned, 1 / tallest);
 
   const yawSign = random() < 0.5 ? -1 : 1;
-  const yaw = yawSign * (13 + random() * 15) * DEG;
-  let pitch = (16 + random() * 12) * DEG;
-  const distanceFactor = 2.8 + random() * 0.5;
+  const yaw = yawSign * (14 + random() * 10) * DEG;
+  let pitch = (18 + random() * 8) * DEG;
+  const distanceFactor = 2.9 + random() * 0.4;
+  // Mirror the curated poses against the camera so the row opens the same way.
+  const side = yawSign;
+  const jitter = (amount = 1.2) => (random() - 0.5) * amount * DEG;
 
   const pick = (count: number) => planned.slice(0, count);
 
   if (chosen === 'flatStack') {
-    pitch = (25 + random() * 10) * DEG;
+    // A natural stack, laterally offset: bottom left, middle right, top left,
+    // with slightly different tilts. Each layer exposes a band of the cover
+    // below instead of hiding it completely.
+    pitch = (30 + random() * 4) * DEG;
     const stack = pick(Math.min(3, planned.length)).sort(
       (a, b) => b.faceWidth * b.faceHeight - a.faceWidth * a.faceHeight,
     );
+    const shifts = stack.length === 2 ? [-0.22, 0.22] : [-0.22, 0.2, -0.22];
+    const tilts = stack.length === 2 ? [6, -6] : [6, -4, 7];
     let top = 0;
     stack.forEach((item, index) => {
       item.mode = 'flat';
-      item.turn = (random() - 0.5) * 4 * DEG;
-      item.x = (random() - 0.5) * 0.015;
+      item.turn = tilts[index] * side * DEG + jitter(1.2);
+      item.x = item.faceWidth * shifts[index];
       item.y = -top;
       item.z = 0;
       top += item.depth;
-      if (index > 0) item.turn += (random() - 0.5) * 2 * DEG;
     });
   } else if (chosen === 'spineRow') {
+    // Turned row: all covers stay in view, but the edge prints carry the pose.
     const row = pick(Math.min(5, planned.length));
+    const turns =
+      row.length <= 3
+        ? [-32, 0, 30]
+        : row.length === 4
+          ? [-34, -12, 12, 32]
+          : [-34, -17, 0, 17, 34];
     row.forEach((item, index) => {
-      const faceOut = index === row.length - 1 && row.length > 1;
-      item.turn =
-        (faceOut ? (random() - 0.5) * 8 : (random() < 0.5 ? -1 : 1) * (88 + random() * 5)) * DEG;
-      item.lean = (random() - 0.5) * 1.6 * DEG;
+      item.turn = yaw + turns[index] * DEG + jitter();
+      item.lean = (index % 2 === 0 ? 0.4 : -0.4) * DEG;
     });
-    laidRow(row, 0.035);
+    laidRow(row, 0.04);
   } else if (chosen === 'lean') {
+    // Diagonal profile: every box is in three-quarter view, stepping up the
+    // row, instead of a frontal display or a symmetric fan.
     const row = pick(Math.min(3, planned.length));
+    const turns = row.length === 2 ? [28, 37] : [24, 33, 42];
     row.forEach((item, index) => {
-      item.turn = (random() - 0.5) * 7 * DEG;
-      item.lean = (4 + random() * 4 + index * 0.7) * DEG;
+      item.turn = yaw + turns[index] * DEG + jitter();
+      item.lean = (2.5 + index * 0.6) * DEG;
     });
     laidRow(row, 0.05);
   } else if (chosen === 'duo') {
+    // Featured V: the middle box sits forward, the outer boxes angle away.
     const row = pick(Math.min(3, planned.length));
+    const turns = row.length === 2 ? [-18, 18] : [-24, 0, 24];
+    const depth = row.length === 2 ? [0, 0] : [0, 0.1, 0];
     row.forEach((item, index) => {
-      if (index === 2) {
-        item.turn = (random() < 0.5 ? -1 : 1) * (86 + random() * 8) * DEG;
-      } else {
-        item.turn = (index === 0 ? -1 : 1) * (7 + random() * 8) * DEG;
-      }
+      item.turn = yaw + turns[index] * DEG + jitter();
+      item.z = depth[index];
     });
     laidRow(row, 0.05);
   } else {
+    // Display row: three covers, turned only enough to keep the edges alive.
     const row = pick(Math.min(3, planned.length));
+    const turns = row.length === 2 ? [-9, 9] : [-9, 2, 10];
     row.forEach((item, index) => {
-      if (index === 2 && row.length === 3) {
-        item.turn = (random() < 0.5 ? -1 : 1) * (86 + random() * 8) * DEG;
-      } else {
-        item.turn = (index === 0 ? 1 : -1) * (4 + random() * 7) * DEG;
-      }
+      item.turn = yaw + turns[index] * DEG + jitter();
     });
-    laidRow(row, 0.035);
+    laidRow(row, 0.07);
   }
 
   const used =
