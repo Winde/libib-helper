@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -22,6 +22,8 @@ import {
 } from './coverCrop';
 
 const FULL_CROP: CoverCrop = { x: 0, y: 0, width: 1, height: 1 };
+
+type CropResponders = Record<CropHandle, ReturnType<typeof PanResponder.create>>;
 
 function aspectOf(crop: CoverCrop, image: { width: number; height: number } | null): number {
   if (!image || image.height === 0) return 1;
@@ -50,7 +52,10 @@ export function CoverCropEditor({
   const [crop, setCrop] = useState<CoverCrop>(() =>
     clampCrop(initialCrop ?? FULL_CROP),
   );
-  const [gestureStart, setGestureStart] = useState<CoverCrop | null>(null);
+  const [responders, setResponders] = useState<CropResponders | null>(null);
+  // Gesture callbacks read the rendered size and the last reported drag offset
+  // from refs so they never need to be rebuilt between renders.
+  const lastDelta = useRef({ x: 0, y: 0 });
 
   useEffect(() => {
     let active = true;
@@ -80,36 +85,46 @@ export function CoverCropEditor({
     const scale = Math.min(stageWidth / image.width, stageHeight / image.height);
     return { width: image.width * scale, height: image.height * scale };
   }, [image, stageHeight, stageWidth]);
-  const responders = useMemo(() => {
+  const displayRef = useRef(display);
+
+  useEffect(() => {
+    displayRef.current = display;
+  }, [display]);
+
+  useEffect(() => {
+    // Built once: a PanResponder recreated mid-drag forgets how far the touch
+    // has travelled, so the rectangle would barely follow the finger.
     const make = (handle: CropHandle) =>
       PanResponder.create({
+        // Claim the touch on contact. The box only answers `start`, never
+        // `move`, so it cannot steal an in-flight corner drag from its handles.
         onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: () => true,
         onPanResponderGrant: () => {
-          setGestureStart(crop);
+          lastDelta.current = { x: 0, y: 0 };
         },
         onPanResponderMove: (_event, gesture) => {
-          const size = display ?? { width: 1, height: 1 };
-          const dx = gesture.dx / size.width;
-          const dy = gesture.dy / size.height;
-          const base = gestureStart ?? crop;
-          setCrop(
+          const size = displayRef.current;
+          if (!size) return;
+          // Apply only the movement since the previous event, so a re-render
+          // never loses the distance already dragged.
+          const dx = (gesture.dx - lastDelta.current.x) / size.width;
+          const dy = (gesture.dy - lastDelta.current.y) / size.height;
+          lastDelta.current = { x: gesture.dx, y: gesture.dy };
+          setCrop((previous) =>
             handle === 'move'
-              ? moveCrop(base, dx, dy)
-              : resizeCrop(base, handle, dx, dy),
+              ? moveCrop(previous, dx, dy)
+              : resizeCrop(previous, handle, dx, dy),
           );
         },
-        onPanResponderRelease: () => setGestureStart(null),
-        onPanResponderTerminate: () => setGestureStart(null),
       });
-    return {
+    setResponders({
       move: make('move'),
       nw: make('nw'),
       ne: make('ne'),
       sw: make('sw'),
       se: make('se'),
-    };
-  }, [crop, display, gestureStart]);
+    });
+  }, []);
 
   const reset = () => setCrop(FULL_CROP);
   const apply = () => onApply(clampCrop(crop), aspectOf(crop, image));
@@ -191,7 +206,7 @@ export function CoverCropEditor({
                 ]}
               />
               <View
-                {...responders.move.panHandlers}
+                {...(responders?.move.panHandlers ?? {})}
                 accessibilityLabel="Move crop rectangle"
                 style={[
                   styles.coverCropRect,
@@ -208,7 +223,7 @@ export function CoverCropEditor({
                 ).map(([handle, placement, label]) => (
                   <View
                     key={handle}
-                    {...responders[handle].panHandlers}
+                    {...(responders?.[handle].panHandlers ?? {})}
                     accessibilityRole="adjustable"
                     accessibilityLabel={label}
                     style={[styles.coverCropHandle, placement]}

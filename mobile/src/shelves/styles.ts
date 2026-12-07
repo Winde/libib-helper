@@ -1703,28 +1703,31 @@ export const styles = StyleSheet.create({
   },
   coverCropHandle: {
     position: 'absolute',
-    width: 26,
-    height: 26,
-    borderRadius: 13,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     backgroundColor: room.brass,
     borderWidth: 2,
     borderColor: room.brassInk,
   },
+  // Handles sit inside the rectangle: a touch that falls outside its parent's
+  // bounds never reaches the child on iOS or Android, so corner handles must
+  // not overhang the crop box.
   coverCropHandleNw: {
-    left: -13,
-    top: -13,
+    left: 0,
+    top: 0,
   },
   coverCropHandleNe: {
-    right: -13,
-    top: -13,
+    right: 0,
+    top: 0,
   },
   coverCropHandleSw: {
-    left: -13,
-    bottom: -13,
+    left: 0,
+    bottom: 0,
   },
   coverCropHandleSe: {
-    right: -13,
-    bottom: -13,
+    right: 0,
+    bottom: 0,
   },
   coverCropHint: {
     color: room.paperMuted,
