@@ -177,7 +177,7 @@ describe('CollectionScreen loading and shelves', () => {
     await renderScreen();
 
     expect(await screen.findByText('Showing 2 of 12 items · scroll for more.')).toBeTruthy();
-    expect(screen.getAllByTestId('shelf-skeleton', { includeHiddenElements: true }).length).toBe(3);
+    expect(screen.queryAllByTestId('shelf-skeleton', { includeHiddenElements: true })).toHaveLength(0);
     expect(mockGetItemPage).toHaveBeenCalledTimes(1);
     expect(mockGetItemPage).toHaveBeenLastCalledWith(session, 9, 0, 'title_sort_key');
 
@@ -186,7 +186,7 @@ describe('CollectionScreen loading and shelves', () => {
     });
 
     expect((await screen.findAllByText('Gamma')).length).toBeGreaterThan(0);
-    expect(screen.getAllByTestId('shelf-skeleton', { includeHiddenElements: true }).length).toBe(3);
+    expect(screen.queryAllByTestId('shelf-skeleton', { includeHiddenElements: true })).toHaveLength(0);
     expect(mockGetItemPage).toHaveBeenCalledTimes(2);
     expect(mockGetItemPage).toHaveBeenLastCalledWith(session, 9, 2, 'title_sort_key');
     expect(screen.getByText('4 of 12 loaded')).toBeTruthy();
@@ -199,6 +199,61 @@ describe('CollectionScreen loading and shelves', () => {
     expect(screen.queryAllByTestId('shelf-skeleton', { includeHiddenElements: true })).toHaveLength(0);
     expect(mockGetItemPage).toHaveBeenCalledTimes(3);
     expect(mockGetItemPage).toHaveBeenLastCalledWith(session, 9, 4, 'title_sort_key');
+  });
+
+  it('shows skeleton shelves only while the next page is in flight', async () => {
+    let release!: (value: ItemPage) => void;
+    const pending = new Promise<ItemPage>((resolve) => {
+      release = resolve;
+    });
+    mockGetItemPage
+      .mockImplementationOnce(() =>
+        Promise.resolve(
+          page(
+            [
+              { id: '1', title: 'Alpha' },
+              { id: '2', title: 'Beta' },
+            ],
+            { limit: 2, nextOffset: 2 },
+          ),
+        ),
+      )
+      .mockImplementationOnce(() => pending);
+
+    await renderScreen();
+    expect(await screen.findByText('Showing 2 of 12 items · scroll for more.')).toBeTruthy();
+    expect(
+      screen.queryAllByTestId('shelf-skeleton', { includeHiddenElements: true }),
+    ).toHaveLength(0);
+
+    await act(async () => {
+      screen.getByTestId('collection-list').props.onEndReached();
+    });
+
+    await waitFor(() =>
+      expect(
+        screen.getAllByTestId('shelf-skeleton', { includeHiddenElements: true }),
+      ).toHaveLength(3),
+    );
+
+    await act(async () => {
+      release(
+        page(
+          [
+            { id: '3', title: 'Gamma' },
+            { id: '4', title: 'Delta' },
+          ],
+          { limit: 2, nextOffset: 4 },
+        ),
+      );
+    });
+
+    await waitFor(() =>
+      expect(
+        screen.queryAllByTestId('shelf-skeleton', { includeHiddenElements: true }),
+      ).toHaveLength(0),
+    );
+    expect(screen.getAllByText('Gamma').length).toBeGreaterThan(0);
   });
 
   it('renders the library, stats and shelf groups', async () => {

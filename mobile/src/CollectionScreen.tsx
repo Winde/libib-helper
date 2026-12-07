@@ -208,6 +208,8 @@ export function CollectionScreen({
           (page.limit !== undefined && page.limit > 0 && page.items.length < page.limit);
         hasMoreRef.current = !done;
         setHasMore(!done);
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
       })
       .catch((nextError) => {
         if (generation !== generationRef.current) return;
@@ -298,7 +300,7 @@ export function CollectionScreen({
       ];
     });
 
-    if (!items.length || !hasMore || loadMoreError) return realRows;
+    if (!items.length || !hasMore || loadMoreError || !loadingMore) return realRows;
     return [
       ...realRows,
       ...Array.from({ length: 3 }, (_, index) => ({
@@ -306,7 +308,7 @@ export function CollectionScreen({
         key: `skel:${index}`,
       })),
     ];
-  }, [columnBreaks, columns, groups, hasMore, items.length, loadMoreError, view]);
+  }, [columnBreaks, columns, groups, hasMore, items.length, loadMoreError, loadingMore, view]);
 
   const chooseSort = (next: SortKey) => {
     if (next === sort) return;
@@ -474,6 +476,7 @@ export function CollectionScreen({
         renderItem={renderRow}
         onEndReached={loadMore}
         onEndReachedThreshold={1}
+        maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
         ListHeaderComponent={listIntro}
         ListEmptyComponent={
           error ? (
