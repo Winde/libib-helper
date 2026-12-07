@@ -596,46 +596,54 @@ export function CoverPicker({
           </View>
 
           <View style={styles.coverPickerActions}>
-            {previewUrl ? (
-              <Pressable
-                onPress={openCropEditor}
-                disabled={preparing || uploading || cropping}
-                accessibilityRole="button"
-                accessibilityLabel="Crop this cover"
-                style={({ pressed }) => [
-                  styles.coverPickerButton,
-                  (preparing || uploading || cropping) && styles.coverPickerButtonDisabled,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={styles.coverPickerButtonText}>Crop</Text>
-              </Pressable>
-            ) : null}
             <Pressable
               onPress={() => void pickImage()}
               disabled={preparing || uploading}
               accessibilityRole="button"
+              accessibilityLabel="Upload an image from your device"
               style={({ pressed }) => [
                 styles.coverPickerButton,
                 (preparing || uploading) && styles.coverPickerButtonDisabled,
                 pressed && styles.pressed,
               ]}
             >
-              <Text style={styles.coverPickerButtonText}>Upload image</Text>
+              <Text style={styles.coverPickerButtonText} numberOfLines={1}>
+                Upload image
+              </Text>
             </Pressable>
             <Pressable
               onPress={() => void takePhoto()}
               disabled={preparing || uploading}
               accessibilityRole="button"
+              accessibilityLabel="Take a cover photo"
               style={({ pressed }) => [
                 styles.coverPickerButton,
                 (preparing || uploading) && styles.coverPickerButtonDisabled,
                 pressed && styles.pressed,
               ]}
             >
-              <Text style={styles.coverPickerButtonText}>Take photo</Text>
+              <Text style={styles.coverPickerButtonText} numberOfLines={1}>
+                Take photo
+              </Text>
             </Pressable>
           </View>
+
+          {previewUrl ? (
+            <Pressable
+              onPress={openCropEditor}
+              disabled={preparing || uploading || cropping}
+              accessibilityRole="button"
+              accessibilityLabel="Crop this cover"
+              hitSlop={6}
+              style={({ pressed }) => [
+                styles.coverPickerCropButton,
+                (preparing || uploading || cropping) && styles.coverPickerButtonDisabled,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={styles.coverPickerCropButtonText}>Crop cover</Text>
+            </Pressable>
+          ) : null}
 
           {error ? <Text style={styles.coverPickerError}>{error}</Text> : null}
 
