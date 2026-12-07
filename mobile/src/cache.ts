@@ -60,6 +60,7 @@ export interface Cache {
   upsertPage(libraryId: number, items: CollectionItem[], now?: number): Promise<void>;
   upsertItems(libraryId: number, items: CachedItem[]): Promise<void>;
   setCoverPath(libraryId: number, itemId: string, path: string | undefined): Promise<void>;
+  setCoverPaths(libraryId: number, paths: ReadonlyMap<string, string>): Promise<void>;
   setExportId(libraryId: number, itemId: string, exportId: string | undefined): Promise<void>;
   setExportState(libraryId: number, at: number, count: number): Promise<void>;
   /** Removes rows already mapped to an export id that is no longer present. */
@@ -201,6 +202,18 @@ export function createCache(storage: CacheStorage): CacheHandle {
       if (!item) return;
       item.coverPath = path;
       await persist();
+    },
+
+    async setCoverPaths(libraryId, paths) {
+      const entry = library(libraryId);
+      let changed = false;
+      for (const [itemId, path] of paths) {
+        const item = entry.items[itemId];
+        if (!item) continue;
+        item.coverPath = path;
+        changed = true;
+      }
+      if (changed) await persist();
     },
 
     async setExportId(libraryId, itemId, exportId) {

@@ -16,6 +16,9 @@ import {
   type LibibSession,
 } from './libib';
 import { isPlaceholderCoverUrl } from './coverFilters';
+import { coverFileName } from './coverCache';
+
+export { coverFileName } from './coverCache';
 
 export type BackupSource = 'libib' | 'cache';
 
@@ -88,17 +91,6 @@ function safeName(value: string): string {
 
 function extensionOf(uri: string): string {
   return uri.match(/\.(jpe?g|png|webp|gif|avif)(?:\?|$)/i)?.[0]?.replace('jpeg', 'jpg') ?? '.jpg';
-}
-
-/** Stable, filesystem-safe name for a cached cover URL. */
-export function coverFileName(url: string): string {
-  let hash = 2166136261;
-  for (let index = 0; index < url.length; index += 1) {
-    hash ^= url.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  const extension = url.match(/\.(jpe?g|png|webp|gif|avif)(?:\?|$)/i)?.[1] ?? 'jpg';
-  return `${(hash >>> 0).toString(16)}.${extension.toLowerCase().replace('jpeg', 'jpg')}`;
 }
 
 async function expoFileSystem(): Promise<BackupFs> {

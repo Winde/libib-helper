@@ -13,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { getItemPage, LibibError, type LibibLibrary, type LibibSession } from './libib';
 import { getCache, type CacheHandle } from './cache';
+import { cacheCovers } from './coverCache';
 import type { AdapterSettings } from './adapters/types';
 import {
   buildShelves,
@@ -201,9 +202,11 @@ export function CollectionScreen({
         setError(null);
         setStale(false);
         setCacheAsOf(Date.now());
-        if (cacheRef.current) {
-          void cacheRef.current
+        const cache = cacheRef.current;
+        if (cache) {
+          void cache
             .upsertPage(library.id, nextItems)
+            .then(() => cacheCovers(cache, library.id, nextItems))
             .catch(() => undefined);
         }
       } catch (nextError) {
@@ -269,7 +272,10 @@ export function CollectionScreen({
         }
         setItems((current) => mergeItems(current, nextItems));
         if (cache) {
-          void cache.upsertPage(library.id, nextItems).catch(() => undefined);
+          void cache
+            .upsertPage(library.id, nextItems)
+            .then(() => cacheCovers(cache, library.id, nextItems))
+            .catch(() => undefined);
         }
         setStale(false);
         setCacheAsOf(Date.now());
