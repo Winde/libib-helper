@@ -113,6 +113,22 @@ export const styles = StyleSheet.create({
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
   },
+  refreshButton: {
+    width: 32,
+    height: 32,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: 'rgba(201, 162, 74, 0.38)',
+    backgroundColor: 'rgba(201, 162, 74, 0.10)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  refreshButtonText: {
+    color: room.brassSoft,
+    fontSize: 17,
+    fontWeight: '800',
+    lineHeight: 20,
+  },
   backupButton: {
     paddingHorizontal: 10,
     paddingVertical: 7,
@@ -1467,9 +1483,28 @@ export const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 21,
   },
-  sheetClose: {
+  sheetActions: {
+    flexDirection: 'row',
+    gap: 8,
     marginHorizontal: 20,
     marginTop: 6,
+  },
+  sheetRefresh: {
+    flex: 1,
+    paddingVertical: 13,
+    borderRadius: 3,
+    borderWidth: 1,
+    borderColor: 'rgba(44, 26, 16, 0.35)',
+    backgroundColor: 'rgba(255, 255, 255, 0.35)',
+    alignItems: 'center',
+  },
+  sheetRefreshText: {
+    color: room.paperInk,
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  sheetClose: {
+    flex: 1,
     paddingVertical: 13,
     borderRadius: 3,
     backgroundColor: '#2C1A10',

@@ -20,7 +20,7 @@ An Android/Expo scanner for role-playing games and tabletop games that adds item
 - A collection can enable one or several adapters. The ordered list is stored on the device, keyed by Libib collection id.
 - Pre-filled, editable review form with the fields for the winning item type (ISBN for books; UPC/EAN, players, play time and age group for board games).
 - Collection shelves: browse a collection as cover shelves or a compact index, loading 50 items at a time as you scroll and arranged server-side by title, creator, published year or recency.
-- Offline-first shelves: pages and viewed covers are cached on the device, so the first paint comes from the cache and the live page replaces it when Libib answers; the saved copy stays browsable when Libib is unreachable.
+- Offline-first shelves: pages and viewed covers are cached on the device, so the first paint comes from the cache and the live page replaces it when Libib answers; the saved copy stays browsable when Libib is unreachable. A cached cover tracks the Libib URL it came from and is replaced when that URL changes; the shelf's **↻** button (or **Refresh cover** on an item card) forces the platform image caches to reload too.
 - Library backup: uses Libib's CSV export when reachable, otherwise writes the cached copy. Snapshots include metadata, covers and a manifest, can be saved to a folder on Android, and purge items only when a clean export confirms they are gone.
 - Board game collections use a wooden crate view. With a BoardGameGeek token, cover proportions and box thickness come from the matching BGG edition's version dimensions; editions without data fall back to a neutral standard box.
 - Libib manual entry + separate cover upload.

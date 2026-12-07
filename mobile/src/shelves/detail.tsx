@@ -13,11 +13,13 @@ export function ItemDetail({
   kind,
   onClose,
   onCoverPress,
+  onRefreshCover,
 }: {
   item: CollectionItem | null;
   kind: ShelfKind;
   onClose: () => void;
   onCoverPress?: () => void;
+  onRefreshCover?: () => void;
 }) {
   const insets = useSafeAreaInsets();
   if (!item) return null;
@@ -171,12 +173,24 @@ export function ItemDetail({
             ) : null}
           </ScrollView>
 
-          <Pressable
-            onPress={onClose}
-            style={({ pressed }) => [styles.sheetClose, pressed && styles.pressed]}
-          >
-            <Text style={styles.sheetCloseText}>Close</Text>
-          </Pressable>
+          <View style={styles.sheetActions}>
+            {onRefreshCover ? (
+              <Pressable
+                onPress={onRefreshCover}
+                accessibilityRole="button"
+                accessibilityLabel="Reload this item's cover from Libib"
+                style={({ pressed }) => [styles.sheetRefresh, pressed && styles.pressed]}
+              >
+                <Text style={styles.sheetRefreshText}>↻ Refresh cover</Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              onPress={onClose}
+              style={({ pressed }) => [styles.sheetClose, pressed && styles.pressed]}
+            >
+              <Text style={styles.sheetCloseText}>Close</Text>
+            </Pressable>
+          </View>
         </View>
       </View>
     </Modal>

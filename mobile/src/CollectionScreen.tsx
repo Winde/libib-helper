@@ -13,12 +13,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { getItemPage, LibibError, type LibibLibrary, type LibibSession } from './libib';
 import { getCache, type CacheHandle } from './cache';
-import { cacheCovers } from './coverCache';
+import { cacheCovers, deleteCachedCovers } from './coverCache';
 import type { AdapterSettings } from './adapters/types';
 import {
   buildShelves,
   chunkShelfItems,
   collectionStats,
+  coverUrlWithVersion,
   normalizeCollectionItems,
   serverSortKey,
   SORT_OPTIONS,
@@ -113,6 +114,8 @@ export function CollectionScreen({
   const [coverItem, setCoverItem] = useState<CollectionItem | null>(null);
   const [backupOpen, setBackupOpen] = useState(false);
   const [boxSizes, setBoxSizes] = useState<BoxSizeMap>({});
+  /** Bumped by a manual refresh so every cover URL bypasses the image caches. */
+  const [coverEpoch, setCoverEpoch] = useState(0);
   /** First item of each loaded page: a shelf row always starts there. */
   const [rowBreakIds, setRowBreakIds] = useState<string[]>([]);
 
@@ -123,6 +126,8 @@ export function CollectionScreen({
   const generationRef = useRef(0);
   const itemsRef = useRef<CollectionItem[]>([]);
   const cacheRef = useRef<CacheHandle | null>(null);
+  /** Cover generation whose saved files were already replaced by a refresh. */
+  const clearedEpochRef = useRef(0);
 
   useEffect(() => {
     itemsRef.current = items;
@@ -139,6 +144,23 @@ export function CollectionScreen({
     setRowBreakIds([]);
   }, []);
 
+  /**
+   * A manual refresh appends a version to cover URLs, which also evicts them
+   * from React Native's image cache and Skia's decoded-image cache. Libib often
+   * keeps the same cover filename after an edit, so a plain reload would show
+   * the old bitmap again.
+   */
+  const stampItems = useCallback(
+    (next: CollectionItem[]) =>
+      coverEpoch
+        ? next.map((item) => ({
+            ...item,
+            coverUrl: coverUrlWithVersion(item.coverUrl, coverEpoch),
+          }))
+        : next,
+    [coverEpoch],
+  );
+
   useEffect(() => {
     let active = true;
     loadBoxSizes()
@@ -153,6 +175,7 @@ export function CollectionScreen({
 
   useEffect(() => {
     let active = true;
+    const clearCovers = coverEpoch !== 0 && clearedEpochRef.current !== coverEpoch;
     const generation = generationRef.current + 1;
     generationRef.current = generation;
     offsetRef.current = 0;
@@ -168,7 +191,7 @@ export function CollectionScreen({
         cacheRef.current = cache;
         const snapshot = cache.snapshot(library.id);
         setCacheAsOf(snapshot.lastSeenAt ?? null);
-        cached = cache.page(library.id, sort, 0, PAGE_SIZE);
+        cached = stampItems(cache.page(library.id, sort, 0, PAGE_SIZE));
         if (cached.length) {
           itemsRef.current = cached;
           setItems(cached);
@@ -183,7 +206,7 @@ export function CollectionScreen({
       try {
         const page = await getItemPage(session, library.id, 0, serverSortKey(sort));
         if (!active || generation !== generationRef.current) return;
-        const nextItems = normalizeCollectionItems(page.items);
+        const nextItems = stampItems(normalizeCollectionItems(page.items));
         setItems(nextItems);
         itemsRef.current = nextItems;
         const nextOffset =
@@ -204,8 +227,15 @@ export function CollectionScreen({
         setCacheAsOf(Date.now());
         const cache = cacheRef.current;
         if (cache) {
-          void cache
-            .upsertPage(library.id, nextItems)
+          let ready: Promise<void> = Promise.resolve();
+          if (clearCovers) {
+            clearedEpochRef.current = coverEpoch;
+            ready = deleteCachedCovers(await cache.clearCoverPaths(library.id)).catch(
+              () => undefined,
+            );
+          }
+          void ready
+            .then(() => cache.upsertPage(library.id, nextItems))
             .then(() => cacheCovers(cache, library.id, nextItems))
             .catch(() => undefined);
         }
@@ -234,7 +264,7 @@ export function CollectionScreen({
     return () => {
       active = false;
     };
-  }, [attempt, library.id, onLogout, session, sort]);
+  }, [attempt, coverEpoch, library.id, onLogout, session, sort, stampItems]);
 
   const loadMore = useCallback(() => {
     if (loading || loadingMoreRef.current || !hasMoreRef.current || loadMoreErrorRef.current) {
@@ -247,7 +277,7 @@ export function CollectionScreen({
     const generation = generationRef.current;
     const offset = offsetRef.current;
     const cache = cacheRef.current;
-    const cached = cache?.page(library.id, sort, offset, PAGE_SIZE) ?? [];
+    const cached = stampItems(cache?.page(library.id, sort, offset, PAGE_SIZE) ?? []);
 
     if (cached.length) {
       const seen = new Set(itemsRef.current.map((item) => item.id));
@@ -262,7 +292,7 @@ export function CollectionScreen({
     getItemPage(session, library.id, offset, serverSortKey(sort))
       .then((page) => {
         if (generation !== generationRef.current) return;
-        const nextItems = normalizeCollectionItems(page.items);
+        const nextItems = stampItems(normalizeCollectionItems(page.items));
         const seen = new Set(itemsRef.current.map((item) => item.id));
         const firstNew = nextItems.find((item) => !seen.has(item.id));
         if (firstNew) {
@@ -314,7 +344,7 @@ export function CollectionScreen({
           setLoadingMore(false);
         }
       });
-  }, [library.id, loading, onLogout, session, sort]);
+  }, [library.id, loading, onLogout, session, sort, stampItems]);
 
   const sizedItems = useMemo(
     () =>
@@ -420,14 +450,22 @@ export function CollectionScreen({
     setSelected(item);
   }, []);
 
-  const updateItemCover = useCallback((itemId: string, coverUrl: string) => {
-    setItems((current) =>
-      current.map((item) => (item.id === itemId ? { ...item, coverUrl } : item)),
-    );
-    setSelected((current) =>
-      current && current.id === itemId ? { ...current, coverUrl } : current,
-    );
-  }, []);
+  const updateItemCover = useCallback(
+    (itemId: string, coverUrl: string) => {
+      setItems((current) =>
+        current.map((item) => (item.id === itemId ? { ...item, coverUrl } : item)),
+      );
+      setSelected((current) =>
+        current && current.id === itemId ? { ...current, coverUrl } : current,
+      );
+      // The freshly uploaded file is the best local copy until Libib's new URL
+      // arrives; record it so the old cached artwork cannot win on next launch.
+      void cacheRef.current
+        ?.setCoverPath(library.id, itemId, coverUrl, coverUrl)
+        .catch(() => undefined);
+    },
+    [library.id],
+  );
 
   const refresh = useCallback(() => {
     resetPaging();
@@ -435,6 +473,51 @@ export function CollectionScreen({
     setError(null);
     setAttempt((value) => value + 1);
   }, [resetPaging]);
+
+  /** Reload the shelf and replace the saved cover files with Libib's current art. */
+  const refreshCovers = useCallback(() => {
+    void Haptics.selectionAsync().catch(() => {});
+    resetPaging();
+    setRefreshing(true);
+    setError(null);
+    setCoverEpoch(Date.now());
+    setAttempt((value) => value + 1);
+  }, [resetPaging]);
+
+  /**
+   * Reload one cover from its remote URL. Clearing the saved file and versioning
+   * the URL bypasses both the device cover cache and the image loader caches.
+   */
+  const refreshItemCover = useCallback(
+    (item: CollectionItem) => {
+      void Haptics.selectionAsync().catch(() => {});
+      const cache = cacheRef.current;
+      const stored = cache?.items(library.id).find((entry) => entry.id === item.id);
+      const remote =
+        stored?.coverUrl && /^https?:\/\//i.test(stored.coverUrl)
+          ? stored.coverUrl
+          : item.coverUrl;
+      const coverUrl = coverUrlWithVersion(remote, Date.now());
+      const next = { ...item, coverUrl };
+
+      setItems((current) =>
+        current.map((entry) => (entry.id === item.id ? { ...entry, coverUrl } : entry)),
+      );
+      setSelected((current) =>
+        current && current.id === item.id ? { ...current, coverUrl } : current,
+      );
+
+      if (!cache || !coverUrl) return;
+      void cache
+        .clearCoverPath(library.id, item.id)
+        .then(async (path) => {
+          await deleteCachedCovers(path ? [path] : []);
+          await cacheCovers(cache, library.id, [next]);
+        })
+        .catch(() => undefined);
+    },
+    [library.id],
+  );
 
   const retry = useCallback(() => {
     resetPaging();
@@ -526,7 +609,9 @@ export function CollectionScreen({
             library={library}
             count={library.unique_count}
             kind={shelfKind}
+            refreshing={refreshing}
             onClose={onClose}
+            onRefresh={refreshCovers}
             onBackup={() => setBackupOpen(true)}
           />
           <Controls
@@ -563,7 +648,9 @@ export function CollectionScreen({
           library={library}
           count={library.unique_count || stats.items}
           kind={shelfKind}
+          refreshing={refreshing}
           onClose={onClose}
+          onRefresh={refreshCovers}
           onBackup={() => setBackupOpen(true)}
         />
         <Controls
@@ -629,6 +716,7 @@ export function CollectionScreen({
         item={selected}
         kind={shelfKind}
         onClose={() => setSelected(null)}
+        onRefreshCover={selected ? () => refreshItemCover(selected) : undefined}
         onCoverPress={
           selected
             ? () => {
@@ -669,13 +757,17 @@ function TopBar({
   library,
   count,
   kind,
+  refreshing,
   onClose,
+  onRefresh,
   onBackup,
 }: {
   library: LibibLibrary;
   count: number;
   kind: ShelfKind;
+  refreshing: boolean;
   onClose: () => void;
+  onRefresh: () => void;
   onBackup: () => void;
 }) {
   return (
@@ -693,6 +785,25 @@ function TopBar({
           {library.title}
         </Text>
       </View>
+
+      <Pressable
+        onPress={onRefresh}
+        disabled={refreshing}
+        accessibilityRole="button"
+        accessibilityLabel="Refresh this library and its covers from Libib"
+        accessibilityState={{ disabled: refreshing, busy: refreshing }}
+        hitSlop={6}
+        style={({ pressed }) => [
+          styles.refreshButton,
+          pressed && styles.backupButtonPressed,
+        ]}
+      >
+        {refreshing ? (
+          <ActivityIndicator size="small" color={room.brass} />
+        ) : (
+          <Text style={styles.refreshButtonText}>↻</Text>
+        )}
+      </Pressable>
 
       <Pressable
         onPress={onBackup}

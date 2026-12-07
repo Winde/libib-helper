@@ -352,6 +352,49 @@ describe('CollectionScreen loading and shelves', () => {
     await waitFor(() => expect(screen.queryByText('FROM THE SHELF')).toBeNull());
   });
 
+  it('refreshes the library and its covers from the top bar', async () => {
+    await renderScreen();
+    await screen.findByText('A–C');
+    expect(mockGetItemPage).toHaveBeenCalledTimes(1);
+
+    await fireEvent.press(
+      screen.getByLabelText('Refresh this library and its covers from Libib'),
+    );
+
+    await waitFor(() => expect(mockGetItemPage).toHaveBeenCalledTimes(2));
+    expect(mockGetItemPage).toHaveBeenLastCalledWith(session, 9, 0, 'title_sort_key');
+  });
+
+  it('reloads one item cover from its card', async () => {
+    const cache = await getCache();
+    await cache.upsertPage(
+      9,
+      normalizeCollectionItems([
+        { id: '1', title: 'Alpha', cover_url: 'https://example.com/alpha.jpg' },
+      ]),
+    );
+    await cache.setCoverPath(
+      9,
+      '1',
+      'file:///covers/alpha.jpg',
+      'https://example.com/alpha.jpg',
+    );
+
+    await renderScreen();
+    await screen.findByText('A–C');
+    await fireEvent.press(screen.getByText('Index'));
+    await fireEvent.press(screen.getAllByText('Alpha')[0]);
+
+    expect(await screen.findByText('FROM THE SHELF')).toBeTruthy();
+    await fireEvent.press(screen.getByText('↻ Refresh cover'));
+
+    await waitFor(() =>
+      expect(cache.items(9).find((entry) => entry.id === '1')?.coverPath).not.toBe(
+        'file:///covers/alpha.jpg',
+      ),
+    );
+  });
+
   it('opens the cover picker from the item image', async () => {
     await renderScreen();
     await screen.findByText('A–C');
