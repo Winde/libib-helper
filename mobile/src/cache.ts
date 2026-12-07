@@ -1,4 +1,10 @@
-import { primaryCreator, titleSortKey, type CollectionItem, type SortKey } from './collection';
+import {
+  primaryCreator,
+  sameCoverUrl,
+  titleSortKey,
+  type CollectionItem,
+  type SortKey,
+} from './collection';
 
 /**
  * A shelf item plus the bookkeeping the mirror needs. `id` stays the key the
@@ -10,7 +16,16 @@ export interface CachedItem extends CollectionItem {
   apiId: string;
   exportId?: string;
   coverPath?: string;
+  /** Remote cover URL the local file was downloaded from. */
+  coverSource?: string;
   lastSeenAt: number;
+}
+
+export interface CoverCacheEntry {
+  /** Local file holding the downloaded cover. */
+  path: string;
+  /** Remote URL the file was downloaded from, for change detection. */
+  source: string;
 }
 
 export interface LibraryCache {
@@ -59,8 +74,20 @@ export interface Cache {
   snapshot(libraryId: number): CacheSnapshot;
   upsertPage(libraryId: number, items: CollectionItem[], now?: number): Promise<void>;
   upsertItems(libraryId: number, items: CachedItem[]): Promise<void>;
-  setCoverPath(libraryId: number, itemId: string, path: string | undefined): Promise<void>;
-  setCoverPaths(libraryId: number, paths: ReadonlyMap<string, string>): Promise<void>;
+  setCoverPath(
+    libraryId: number,
+    itemId: string,
+    path: string | undefined,
+    source?: string,
+  ): Promise<void>;
+  setCoverPaths(
+    libraryId: number,
+    paths: ReadonlyMap<string, CoverCacheEntry>,
+  ): Promise<void>;
+  /** Drops one local cover and returns the file path to delete, if any. */
+  clearCoverPath(libraryId: number, itemId: string): Promise<string | undefined>;
+  /** Drops every local cover in a library and returns the files to delete. */
+  clearCoverPaths(libraryId: number): Promise<string[]>;
   setExportId(libraryId: number, itemId: string, exportId: string | undefined): Promise<void>;
   setExportState(libraryId: number, at: number, count: number): Promise<void>;
   /** Removes rows already mapped to an export id that is no longer present. */
@@ -102,6 +129,11 @@ function compareForSort(sort: SortKey): (a: CollectionItem, b: CollectionItem) =
 
 function viewItem(item: CachedItem): CollectionItem {
   if (!item.coverPath) return item;
+  // A local file that was downloaded from an older URL is stale: show Libib's
+  // current artwork instead until cacheCovers replaces the file.
+  if (item.coverSource && item.coverUrl && !sameCoverUrl(item.coverSource, item.coverUrl)) {
+    return item;
+  }
   return { ...item, coverUrl: item.coverPath };
 }
 
@@ -176,12 +208,18 @@ export function createCache(storage: CacheStorage): CacheHandle {
       const entry = library(libraryId);
       for (const item of items) {
         const previous = entry.items[item.id];
+        // Keep the file reference even when Libib now serves a different cover:
+        // viewItem stops showing it and cacheCovers downloads the new artwork,
+        // then deletes the old file. A removed cover has no use for the file, but
+        // a row that never had a remote URL keeps what a backup attached.
+        const keepsFile = Boolean(item.coverUrl || !previous?.coverUrl);
         entry.items[item.id] = {
           ...item,
           libraryId,
           apiId: item.id,
           exportId: previous?.exportId,
-          coverPath: previous?.coverPath,
+          coverPath: keepsFile ? previous?.coverPath : undefined,
+          coverSource: keepsFile ? previous?.coverSource : undefined,
           lastSeenAt: now,
         };
       }
@@ -197,23 +235,48 @@ export function createCache(storage: CacheStorage): CacheHandle {
       await persist();
     },
 
-    async setCoverPath(libraryId, itemId, path) {
+    async setCoverPath(libraryId, itemId, path, source) {
       const item = library(libraryId).items[itemId];
       if (!item) return;
       item.coverPath = path;
+      item.coverSource = path ? source : undefined;
       await persist();
     },
 
     async setCoverPaths(libraryId, paths) {
       const entry = library(libraryId);
       let changed = false;
-      for (const [itemId, path] of paths) {
+      for (const [itemId, cover] of paths) {
         const item = entry.items[itemId];
         if (!item) continue;
-        item.coverPath = path;
+        item.coverPath = cover.path;
+        item.coverSource = cover.source;
         changed = true;
       }
       if (changed) await persist();
+    },
+
+    async clearCoverPath(libraryId, itemId) {
+      const item = existing(libraryId)?.items[itemId];
+      if (!item) return undefined;
+      const path = item.coverPath;
+      item.coverPath = undefined;
+      item.coverSource = undefined;
+      await persist();
+      return path;
+    },
+
+    async clearCoverPaths(libraryId) {
+      const entry = existing(libraryId);
+      if (!entry) return [];
+      const paths: string[] = [];
+      for (const item of Object.values(entry.items)) {
+        if (item.coverPath && item.coverPath !== 'pending') paths.push(item.coverPath);
+        item.coverPath = undefined;
+        item.coverSource = undefined;
+      }
+      if (paths.length) await persist();
+      return paths;
     },
 
     async setExportId(libraryId, itemId, exportId) {

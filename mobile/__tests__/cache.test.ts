@@ -95,6 +95,65 @@ describe('cache', () => {
     });
   });
 
+  it('hides a saved cover when Libib serves a different one', async () => {
+    const cache = createCache(new MemoryCacheStorage());
+    await cache.load();
+    await cache.upsertPage(9, [
+      { ...alpha, coverUrl: 'https://example.com/old.jpg' },
+    ]);
+    await cache.setCoverPath(
+      9,
+      '1',
+      'file:///covers/old.jpg',
+      'https://example.com/old.jpg',
+    );
+
+    await cache.upsertPage(9, [
+      { ...alpha, coverUrl: 'https://example.com/new.jpg' },
+    ]);
+
+    const [row] = cache.items(9);
+    // The old file stays referenced until cacheCovers can replace and delete it.
+    expect(row.coverPath).toBe('file:///covers/old.jpg');
+    expect(row.coverSource).toBe('https://example.com/old.jpg');
+    expect(cache.page(9, 'title', 0, 1)[0].coverUrl).toBe('https://example.com/new.jpg');
+  });
+
+  it('keeps a saved cover when only the cache version changes', async () => {
+    const cache = createCache(new MemoryCacheStorage());
+    await cache.load();
+    await cache.upsertPage(9, [
+      { ...alpha, coverUrl: 'https://example.com/cover.jpg?x=1' },
+    ]);
+    await cache.setCoverPath(
+      9,
+      '1',
+      'file:///covers/cover.jpg',
+      'https://example.com/cover.jpg?x=1',
+    );
+
+    await cache.upsertPage(9, [
+      { ...alpha, coverUrl: 'https://example.com/cover.jpg?x=1&libibv=42' },
+    ]);
+
+    const [row] = cache.items(9);
+    expect(row.coverPath).toBe('file:///covers/cover.jpg');
+  });
+
+  it('clears saved covers for one item or a whole library', async () => {
+    const cache = createCache(new MemoryCacheStorage());
+    await cache.load();
+    await cache.upsertPage(9, [alpha, beta]);
+    await cache.setCoverPath(9, '1', 'file:///covers/alpha.jpg', 'https://example.com/a.jpg');
+    await cache.setCoverPath(9, '2', 'file:///covers/beta.jpg', 'https://example.com/b.jpg');
+
+    await expect(cache.clearCoverPath(9, '1')).resolves.toBe('file:///covers/alpha.jpg');
+    expect(cache.items(9).find((entry) => entry.id === '1')?.coverPath).toBeUndefined();
+
+    await expect(cache.clearCoverPaths(9)).resolves.toEqual(['file:///covers/beta.jpg']);
+    expect(cache.items(9).every((entry) => !entry.coverPath)).toBe(true);
+  });
+
   it('pages by title, creator, recency and year', async () => {
     const cache = createCache(new MemoryCacheStorage());
     await cache.load();

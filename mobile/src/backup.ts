@@ -236,8 +236,11 @@ async function fillMissingCovers(
         coverDir,
         coverFileName(item.coverUrl as string),
       );
-      if (path) await deps.cache.setCoverPath(library.id, target.id, path);
-      else target.coverPath = undefined;
+      if (path) {
+        await deps.cache.setCoverPath(library.id, target.id, path, item.coverUrl as string);
+      } else {
+        target.coverPath = undefined;
+      }
     }
 
     const next =

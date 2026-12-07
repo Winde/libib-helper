@@ -271,6 +271,43 @@ function coverUrlFrom(source: UnknownRecord): string | undefined {
   return undefined;
 }
 
+const COVER_VERSION_PARAM = 'libibv';
+
+/**
+ * Strip the version query parameter this app adds when it needs to bypass the
+ * platform image cache. Two cover URLs that differ only by that parameter point
+ * at the same Libib artwork.
+ */
+export function coverUrlWithoutVersion(url: string): string {
+  const queryStart = url.indexOf('?');
+  if (queryStart < 0) return url;
+  const base = url.slice(0, queryStart);
+  const params = url
+    .slice(queryStart + 1)
+    .split('&')
+    .filter((param) => !param.startsWith(`${COVER_VERSION_PARAM}=`));
+  return params.length ? `${base}?${params.join('&')}` : base;
+}
+
+export function sameCoverUrl(a?: string, b?: string): boolean {
+  if (!a || !b) return false;
+  return coverUrlWithoutVersion(a) === coverUrlWithoutVersion(b);
+}
+
+/**
+ * Point a cover URL at the current cache generation. Only remote URLs get the
+ * parameter; local cached files and data URIs are left untouched.
+ */
+export function coverUrlWithVersion(
+  url: string | undefined,
+  version: number | string,
+): string | undefined {
+  if (!url || !/^https?:\/\//i.test(url)) return url;
+  const clean = coverUrlWithoutVersion(url);
+  const separator = clean.includes('?') ? '&' : '?';
+  return `${clean}${separator}${COVER_VERSION_PARAM}=${version}`;
+}
+
 function knownLanguage(value: string): string {
   const trimmed = value.trim().toLowerCase();
   if (!trimmed) return '';

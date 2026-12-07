@@ -9,13 +9,19 @@ class FakeFile {
 
   name: string;
 
-  constructor(directory: { uri: string }, name: string) {
-    this.uri = `${directory.uri}/${name}`;
-    this.name = name;
+  constructor(directory: { uri: string } | string, name?: string) {
+    this.uri = name
+      ? `${typeof directory === 'string' ? directory : directory.uri}/${name}`
+      : String(directory);
+    this.name = name ?? '';
   }
 
   get exists(): boolean {
     return files.has(this.uri);
+  }
+
+  delete(): void {
+    files.delete(this.uri);
   }
 
   static downloadFileAsync = jest.fn(async (_url: string, destination: FakeFile) => {
@@ -120,6 +126,31 @@ describe('cacheCovers', () => {
 
     await cacheCovers(cache, 9, [fresh]);
     expect(FakeFile.downloadFileAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('downloads a fresh file when the remote cover URL changes', async () => {
+    const cache = createCache(new MemoryCacheStorage());
+    await cache.load();
+    const oldUrl = 'https://example.com/old.jpg';
+    const newUrl = 'https://example.com/new.jpg';
+    const oldPath = 'file:///doc/covers/old.jpg';
+    files.add(oldPath);
+    const before = item({ id: '1', title: 'Book', coverUrl: oldUrl });
+    await cache.upsertPage(9, [before]);
+    await cache.setCoverPath(9, '1', oldPath, oldUrl);
+
+    const after = item({ id: '1', title: 'Book', coverUrl: newUrl });
+    await cache.upsertPage(9, [after]);
+    await cacheCovers(cache, 9, [after]);
+
+    expect(FakeFile.downloadFileAsync).toHaveBeenCalledWith(
+      newUrl,
+      expect.objectContaining({ uri: expect.not.stringContaining('old.jpg') }),
+    );
+    const row = cache.items(9)[0];
+    expect(row.coverSource).toBe(newUrl);
+    expect(row.coverPath).not.toBe(oldPath);
+    expect(files.has(oldPath)).toBe(false);
   });
 
   it('does nothing when the page has no usable covers', async () => {
