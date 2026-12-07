@@ -572,6 +572,13 @@ export const styles = StyleSheet.create({
     alignItems: 'flex-end',
     justifyContent: 'center',
   },
+  gameBayScene: {
+    position: 'absolute',
+    left: 14,
+    right: 14,
+    bottom: 20,
+    alignItems: 'center',
+  },
   gameBayRail: {
     position: 'absolute',
     left: 0,

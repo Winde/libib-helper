@@ -344,6 +344,8 @@ export function CollectionScreen({
   const columns = window.width >= 760 ? 5 : window.width >= 520 ? 4 : 3;
   const usableWidth = window.width - PAGE_PADDING * 2;
   const coverWidth = (usableWidth - SHELF_GAP * (columns - 1)) / columns;
+  // Three boxes per bay keeps the edge print legible and every game on screen.
+  const shelfColumns = isGameShelf ? Math.min(columns, 3) : columns;
 
   const columnBreaks = useMemo(() => {
     if (!rowBreakIds.length) return new Set<string>();
@@ -369,7 +371,7 @@ export function CollectionScreen({
     }
 
     const realRows = groups.flatMap((group) => {
-      const chunks = chunkShelfItems(group.items, columns, columnBreaks);
+      const chunks = chunkShelfItems(group.items, shelfColumns, columnBreaks);
       return [
         {
           kind: 'header' as const,
@@ -394,7 +396,7 @@ export function CollectionScreen({
         key: `skel:${index}`,
       })),
     ];
-  }, [columnBreaks, columns, groups, hasMore, items.length, loadMoreError, loadingMore, view]);
+  }, [columnBreaks, groups, hasMore, items.length, loadMoreError, loadingMore, shelfColumns, view]);
 
   const chooseSort = (next: SortKey) => {
     if (next === sort) return;

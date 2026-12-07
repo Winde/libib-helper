@@ -454,7 +454,7 @@ describe('CollectionScreen board game identity', () => {
     await renderScreen({ library: gameLibrary });
     await screen.findByText('A–Z');
 
-    await fireEvent.press(screen.getAllByText('Brass')[0]);
+    await fireEvent.press(screen.getAllByLabelText('Brass')[0]);
 
     expect(await screen.findByText('FROM THE GAME SHELF')).toBeTruthy();
     expect(screen.getByText('Players')).toBeTruthy();
