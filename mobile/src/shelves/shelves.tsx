@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { typeLabel, type CollectionItem, type CollectionStats } from '../collection';
 import {
@@ -194,6 +194,32 @@ export function ShelfRow({
   );
 }
 
+function shelfDeckHeight(coverWidth: number) {
+  // Deep enough to sit behind the diagonal base of the 3D books.
+  return Math.max(30, Math.round(coverWidth * 0.32));
+}
+
+function ShelfDeck({ height }: { height: number }) {
+  return (
+    <View
+      pointerEvents="none"
+      style={[styles.shelfTopSurface, { height, transform: [{ skewX: '8deg' }] }]}
+    >
+      <LinearGradient
+        colors={['#241509', '#4A2F1C', '#7A4E30', '#A4714B']}
+        locations={[0, 0.38, 0.72, 1]}
+        style={StyleSheet.absoluteFill}
+      />
+      <View style={styles.shelfTopGrain} />
+      <LinearGradient
+        colors={['rgba(0,0,0,0.62)', 'rgba(0,0,0,0)']}
+        style={styles.shelfTopShade}
+      />
+      <View style={styles.shelfTopLip} />
+    </View>
+  );
+}
+
 function BookShelfBay({
   items,
   columns,
@@ -208,45 +234,19 @@ function BookShelfBay({
   const spacerCount = Math.max(0, columns - items.length);
   const spacers = Array.from({ length: spacerCount });
   const captionSize = Math.max(10, Math.min(12, coverWidth * 0.09));
-  const shelfTopAngle = (Math.atan2(0.12, 0.055) * 180) / Math.PI;
+  const deckHeight = shelfDeckHeight(coverWidth);
 
   return (
     <View style={styles.shelfBlock}>
       <View style={styles.coverRow}>
-        {/* A receding top surface, then the books, then their contact shadows. */}
-        <View
-          pointerEvents="none"
-          style={[
-            styles.shelfTopSurface,
-            { transform: [{ skewX: `${shelfTopAngle}deg` }] },
-          ]}
-        >
-          <LinearGradient
-            colors={['#B27C52', '#7A4E30', '#3B2415']}
-            locations={[0, 0.55, 1]}
-            style={StyleSheet.absoluteFill}
-          />
-          <View style={styles.shelfTopGrain} />
-        </View>
+        {/* A receding deck: the books stand on it and it meets the front plank. */}
+        <ShelfDeck height={deckHeight} />
         {items.map((item) => (
           <BookCover key={item.id} item={item} width={coverWidth} onOpen={onOpen} />
         ))}
         {spacers.map((_, index) => (
           <View key={`spacer-${index}`} style={{ width: coverWidth }} />
         ))}
-        <View pointerEvents="none" style={styles.contactRow}>
-          {items.map((item) => (
-            <View key={item.id} style={[styles.contactCell, { width: coverWidth }]}>
-              <LinearGradient
-                colors={['rgba(0, 0, 0, 0.58)', 'rgba(0, 0, 0, 0)']}
-                style={styles.contactShadow}
-              />
-            </View>
-          ))}
-          {spacers.map((_, index) => (
-            <View key={`contact-spacer-${index}`} style={{ width: coverWidth }} />
-          ))}
-        </View>
       </View>
 
       <ShelfPlank kind="books" />
@@ -281,6 +281,82 @@ function BookShelfBay({
         ))}
         {spacers.map((_, index) => (
           <View key={`caption-spacer-${index}`} style={{ width: coverWidth }} />
+        ))}
+      </View>
+    </View>
+  );
+}
+
+export function SkeletonShelfRow({
+  columns,
+  coverWidth,
+  kind,
+  loading,
+}: {
+  columns: number;
+  coverWidth: number;
+  kind: ShelfKind;
+  loading: boolean;
+}) {
+  const games = kind === 'games';
+  const bookHeight = Math.round(coverWidth * (games ? 1.16 : 1.47));
+  const deckHeight = shelfDeckHeight(coverWidth);
+  const [pulse] = useState(() => new Animated.Value(0.56));
+
+  useEffect(() => {
+    if (!loading) {
+      pulse.setValue(0.56);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 0.86, duration: 620, useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 0.5, duration: 620, useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [loading, pulse]);
+
+  const cells = Array.from({ length: columns });
+
+  return (
+    <View
+      style={styles.shelfBlock}
+      pointerEvents="none"
+      accessible={false}
+      importantForAccessibility="no-hide-descendants"
+      testID="shelf-skeleton"
+    >
+      <View style={styles.coverRow}>
+        <ShelfDeck height={deckHeight} />
+        <Animated.View style={[styles.skeletonBookRow, { opacity: pulse }]}>
+          {cells.map((_, index) => (
+            <View
+              key={index}
+              style={[styles.skeletonBook, { width: coverWidth, height: bookHeight }]}
+            >
+              <LinearGradient
+                colors={games ? ['#5E4B37', '#2A1C12'] : ['#56422F', '#2A1D13']}
+                style={StyleSheet.absoluteFill}
+              />
+              <View style={styles.skeletonSpine} />
+              <View style={styles.skeletonTop} />
+              {games ? <View style={styles.skeletonLid} /> : null}
+            </View>
+          ))}
+        </Animated.View>
+      </View>
+      <ShelfPlank kind={kind} />
+      <View style={styles.captionRow}>
+        {cells.map((_, index) => (
+          <View
+            key={index}
+            style={[styles.skeletonCaptionCell, { width: coverWidth }]}
+          >
+            <View style={[styles.skeletonCaption, { width: '78%' }]} />
+            <View style={[styles.skeletonCaption, { width: '52%' }]} />
+          </View>
         ))}
       </View>
     </View>

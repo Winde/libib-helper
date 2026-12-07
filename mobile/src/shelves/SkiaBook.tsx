@@ -1,14 +1,12 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import {
+  BlurMask,
   Canvas,
   ImageShader,
-  Oval,
   Path,
-  RadialGradient,
   Skia,
   Vertices,
   useImage,
-  vec,
 } from '@shopify/react-native-skia';
 import type { CollectionItem } from '../collection';
 import { buildBook, type Point, type Prim } from './bookMesh';
@@ -27,23 +25,11 @@ function makePath(points: Point[], close: boolean) {
 }
 
 function Primitive({ prim, image }: { prim: Prim; image: ReturnType<typeof useImage> }) {
-  if (prim.kind === 'shadow') {
+  if (prim.kind === 'softShadow') {
     return (
-      <Oval
-        x={prim.cx - prim.rx}
-        y={prim.cy - prim.ry}
-        width={prim.rx * 2}
-        height={prim.ry * 2}
-      >
-        <RadialGradient
-          c={vec(prim.cx, prim.cy)}
-          r={prim.rx}
-          colors={[`rgba(0,0,0,${prim.opacity})`, 'rgba(0,0,0,0)']}
-          positions={[0, 1]}
-          origin={vec(prim.cx, prim.cy)}
-          transform={[{ scaleY: prim.ry / prim.rx }]}
-        />
-      </Oval>
+      <Path path={makePath(prim.points, true)} color={prim.color}>
+        <BlurMask blur={prim.blur} style="normal" />
+      </Path>
     );
   }
   if (prim.kind === 'fill') {

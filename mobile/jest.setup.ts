@@ -38,6 +38,7 @@ jest.mock('@shopify/react-native-skia', () => {
     Path: Null,
     RadialGradient: Null,
     Vertices: Null,
+    BlurMask: Null,
     useImage: () => null,
     Skia: { Path: { Polygon: makePath } },
   };

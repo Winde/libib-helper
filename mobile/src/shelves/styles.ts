@@ -317,7 +317,7 @@ export const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    height: 20,
+    height: 28,
     overflow: 'hidden',
     transformOrigin: 'left bottom',
     zIndex: 0,
@@ -326,9 +326,24 @@ export const styles = StyleSheet.create({
     position: 'absolute',
     left: 0,
     right: 0,
-    top: '38%',
+    top: '58%',
     height: 1,
-    backgroundColor: 'rgba(255, 225, 185, 0.10)',
+    backgroundColor: 'rgba(255, 225, 185, 0.08)',
+  },
+  shelfTopShade: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    height: 9,
+  },
+  shelfTopLip: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 2,
+    backgroundColor: 'rgba(255, 224, 176, 0.16)',
   },
   coverPress: {
     borderRadius: 1,
@@ -336,6 +351,55 @@ export const styles = StyleSheet.create({
   coverPressed: {
     opacity: 0.84,
     transform: [{ scale: 0.97 }],
+  },
+  skeletonBookRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: SHELF_GAP,
+  },
+  skeletonBook: {
+    borderRadius: 2,
+    overflow: 'hidden',
+  },
+  skeletonSpine: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: '13%',
+    backgroundColor: 'rgba(0, 0, 0, 0.28)',
+    borderRightWidth: 1,
+    borderRightColor: 'rgba(255, 244, 224, 0.05)',
+  },
+  skeletonTop: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    height: 2,
+    backgroundColor: 'rgba(255, 240, 214, 0.16)',
+  },
+  skeletonLid: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: '22%',
+    height: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.25)',
+  },
+  skeletonCaptionCell: {
+    justifyContent: 'flex-start',
+    gap: 6,
+  },
+  skeletonCaption: {
+    height: 7,
+    borderRadius: 2,
+    backgroundColor: 'rgba(235, 220, 192, 0.13)',
+  },
+  loadMoreSpinner: {
+    height: 20,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   gameBody: {
     paddingRight: 7,
@@ -626,25 +690,9 @@ export const styles = StyleSheet.create({
     height: 13,
     position: 'relative',
   },
-  contactRow: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    height: 5,
-    flexDirection: 'row',
-    gap: SHELF_GAP,
-    zIndex: 2,
-  },
-  contactCell: {
-    alignItems: 'center',
-  },
-  contactShadow: {
-    width: '84%',
-    height: 4,
-    borderBottomLeftRadius: 2,
-    borderBottomRightRadius: 2,
-  },
+
+
+
   plankWrapGame: {
     height: 30,
     marginTop: 3,

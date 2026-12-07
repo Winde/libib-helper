@@ -25,7 +25,7 @@ export type Prim =
       color: string;
     }
   | { kind: 'line'; points: Point[]; color: string; width: number }
-  | { kind: 'shadow'; cx: number; cy: number; rx: number; ry: number; opacity: number };
+  | { kind: 'softShadow'; points: Point[]; color: string; blur: number };
 
 export type BookRender = {
   /** Canvas width in layout points. */
@@ -471,14 +471,35 @@ export function buildBook({ width, aspect, spineColor }: BuildBookOptions): Book
     });
   }
 
+  // ---- contact shadow on the shelf --------------------------------------
+  {
+    const footprint: Point[] = [];
+    for (let i = 0; i <= SPINE_SEGMENTS; i += 1) {
+      const a = (Math.PI * i) / SPINE_SEGMENTS;
+      footprint.push(
+        project([-W / 2 - r * Math.sin(a), y1, r * Math.cos(a)]),
+      );
+    }
+    footprint.push(project([W / 2, y1, z0]));
+    footprint.push(project([W / 2, y1, z1]));
+    prims.push({
+      kind: 'softShadow',
+      points: footprint,
+      color: 'rgba(0,0,0,0.52)',
+      blur: Math.max(2, width * 0.05),
+    });
+  }
+
   // ---- fit the projected object to the cell width -----------------------
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
   for (const prim of prims) {
-    if (prim.kind === 'shadow') continue;
-    const pts = prim.kind === 'line' ? prim.points : prim.kind === 'fill' ? prim.points : prim.positions;
+    const pts =
+      prim.kind === 'line' || prim.kind === 'fill' || prim.kind === 'softShadow'
+        ? prim.points
+        : prim.positions;
     for (const point of pts) {
       minX = Math.min(minX, point.x);
       minY = Math.min(minY, point.y);
@@ -488,30 +509,23 @@ export function buildBook({ width, aspect, spineColor }: BuildBookOptions): Book
   }
   const margin = 1;
   const scale = (width - margin * 2) / Math.max(0.001, maxX - minX);
-  const basePad = 5;
+  const basePad = 6;
   const tx = margin - minX * scale;
   const ty = -minY * scale;
   const height = (maxY - minY) * scale + basePad;
 
   const map = (point: Point): Point => ({ x: point.x * scale + tx, y: point.y * scale + ty });
   for (const prim of prims) {
-    if (prim.kind === 'line') {
+    if (prim.kind === 'line' || prim.kind === 'fill' || prim.kind === 'softShadow') {
       prim.points = prim.points.map(map);
-    } else if (prim.kind === 'fill') {
-      prim.points = prim.points.map(map);
-    } else if (prim.kind !== 'shadow') {
+    } else {
       prim.positions = prim.positions.map(map);
     }
   }
 
-  prims.unshift({
-    kind: 'shadow',
-    cx: width / 2,
-    cy: height - basePad + 1.5,
-    rx: width * 0.49,
-    ry: Math.max(2.6, width * 0.045),
-    opacity: 0.45,
-  });
+  // Ground the book first, under every other primitive.
+  const shadow = prims.pop();
+  if (shadow) prims.unshift(shadow);
 
   return { width, height, prims };
 }

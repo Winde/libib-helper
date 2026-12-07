@@ -42,6 +42,7 @@ import {
   LoadingShelf,
   RoomBackground,
   ShelfRow,
+  SkeletonShelfRow,
 } from './shelves/shelves';
 import { ItemDetail } from './shelves/detail';
 import { CoverPicker } from './shelves/CoverPicker';
@@ -51,6 +52,7 @@ type Row =
   | { kind: 'header'; key: string; title: string; count: number }
   | { kind: 'shelf'; key: string; items: CollectionItem[] }
   | { kind: 'item'; key: string; item: CollectionItem }
+  | { kind: 'skeleton'; key: string }
   | { kind: 'gap'; key: string };
 
 export function CollectionScreen({
@@ -256,7 +258,7 @@ export function CollectionScreen({
       ]);
     }
 
-    return groups.flatMap((group) => {
+    const realRows = groups.flatMap((group) => {
       const chunks: CollectionItem[][] = [];
       for (let index = 0; index < group.items.length; index += columns) {
         chunks.push(group.items.slice(index, index + columns));
@@ -276,7 +278,16 @@ export function CollectionScreen({
         { kind: 'gap' as const, key: `g:${group.key}` },
       ];
     });
-  }, [columns, groups, view]);
+
+    if (!items.length || !hasMore || loadMoreError) return realRows;
+    return [
+      ...realRows,
+      ...Array.from({ length: 3 }, (_, index) => ({
+        kind: 'skeleton' as const,
+        key: `skel:${index}`,
+      })),
+    ];
+  }, [columns, groups, hasMore, items.length, loadMoreError, view]);
 
   const chooseSort = (next: SortKey) => {
     if (next === sort) return;
@@ -366,6 +377,15 @@ export function CollectionScreen({
               onOpen={openItem}
             />
           );
+        case 'skeleton':
+          return (
+            <SkeletonShelfRow
+              columns={columns}
+              coverWidth={coverWidth}
+              kind={shelfKind}
+              loading={loadingMore}
+            />
+          );
         case 'item':
           return <IndexRow item={row.item} onOpen={openItem} />;
         case 'gap':
@@ -374,7 +394,7 @@ export function CollectionScreen({
           return null;
       }
     },
-    [columns, coverWidth, openItem, shelfKind, usableWidth],
+    [columns, coverWidth, loadingMore, openItem, shelfKind, usableWidth],
   );
 
   if (loading) {
@@ -434,7 +454,7 @@ export function CollectionScreen({
         keyExtractor={(row) => row.key}
         renderItem={renderRow}
         onEndReached={loadMore}
-        onEndReachedThreshold={0.6}
+        onEndReachedThreshold={1}
         ListHeaderComponent={listIntro}
         ListEmptyComponent={
           error ? (
@@ -660,9 +680,15 @@ function LoadMoreFooter({
         </>
       ) : (
         <>
-          {loading ? <ActivityIndicator color={room.brass} /> : null}
+          <View style={styles.loadMoreSpinner}>
+            {loading ? <ActivityIndicator color={room.brass} /> : null}
+          </View>
           <Text style={styles.loadMoreText}>
-            {total > 0 ? `${loaded} of ${total} loaded` : `${loaded} loaded`}
+            {loading
+              ? 'Loading the next shelf'
+              : total > 0
+                ? `${loaded} of ${total} loaded`
+                : `${loaded} loaded`}
           </Text>
         </>
       )}

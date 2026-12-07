@@ -1,8 +1,7 @@
 import { buildBook, type Prim } from '../src/shelves/bookMesh';
 
 function pointsOf(prim: Prim) {
-  if (prim.kind === 'shadow') return [{ x: prim.cx, y: prim.cy }];
-  if (prim.kind === 'line' || prim.kind === 'fill') return prim.points;
+  if (prim.kind === 'line' || prim.kind === 'fill' || prim.kind === 'softShadow') return prim.points;
   return prim.positions;
 }
 
@@ -60,10 +59,10 @@ describe('buildBook', () => {
   it('rests the book on a soft contact shadow', () => {
     const book = buildBook({ width: 90, aspect: 0.66 });
     const shadow = book.prims[0];
-    expect(shadow.kind).toBe('shadow');
-    if (shadow.kind !== 'shadow') throw new Error('missing shadow');
-    expect(shadow.ry).toBeGreaterThan(1);
-    expect(shadow.cy).toBeGreaterThan(book.height * 0.9);
+    expect(shadow.kind).toBe('softShadow');
+    if (shadow.kind !== 'softShadow') throw new Error('missing shadow');
+    expect(shadow.blur).toBeGreaterThan(1);
+    expect(shadow.points.length).toBeGreaterThan(10);
   });
 
   it('clamps odd aspects and tolerates unreadable spine colours', () => {
