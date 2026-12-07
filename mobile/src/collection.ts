@@ -527,6 +527,33 @@ export interface BuildShelvesOptions {
   preserveOrder?: boolean;
 }
 
+/**
+ * Split a group into shelf rows without reflowing rows already on screen.
+ * An item listed in `pageBreaks` always starts a new row, so a partially filled
+ * row from an earlier page is never backfilled when the next page arrives.
+ */
+export function chunkShelfItems(
+  items: CollectionItem[],
+  columns: number,
+  pageBreaks?: ReadonlySet<string>,
+): CollectionItem[][] {
+  const rows: CollectionItem[][] = [];
+  let current: CollectionItem[] = [];
+  for (const item of items) {
+    if (current.length && pageBreaks?.has(item.id)) {
+      rows.push(current);
+      current = [];
+    }
+    current.push(item);
+    if (current.length >= columns) {
+      rows.push(current);
+      current = [];
+    }
+  }
+  if (current.length) rows.push(current);
+  return rows;
+}
+
 export function buildShelves(
   items: CollectionItem[],
   sort: SortKey,

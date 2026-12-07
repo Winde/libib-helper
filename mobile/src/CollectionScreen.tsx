@@ -15,6 +15,7 @@ import { getItemPage, LibibError, type LibibLibrary, type LibibSession } from '.
 import type { AdapterSettings } from './adapters/types';
 import {
   buildShelves,
+  chunkShelfItems,
   collectionStats,
   normalizeCollectionItems,
   serverSortKey,
@@ -86,12 +87,19 @@ export function CollectionScreen({
   const [selected, setSelected] = useState<CollectionItem | null>(null);
   const [coverItem, setCoverItem] = useState<CollectionItem | null>(null);
   const [boxSizes, setBoxSizes] = useState<BoxSizeMap>({});
+  /** First item of each loaded page: a shelf row always starts there. */
+  const [rowBreakIds, setRowBreakIds] = useState<string[]>([]);
 
   const offsetRef = useRef(0);
   const hasMoreRef = useRef(true);
   const loadingMoreRef = useRef(false);
   const loadMoreErrorRef = useRef<string | null>(null);
   const generationRef = useRef(0);
+  const itemsRef = useRef<CollectionItem[]>([]);
+
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
 
   const resetPaging = useCallback(() => {
     offsetRef.current = 0;
@@ -101,6 +109,7 @@ export function CollectionScreen({
     setHasMore(true);
     setLoadingMore(false);
     setLoadMoreError(null);
+    setRowBreakIds([]);
   }, []);
 
   useEffect(() => {
@@ -175,6 +184,13 @@ export function CollectionScreen({
       .then((page) => {
         if (generation !== generationRef.current) return;
         const nextItems = normalizeCollectionItems(page.items);
+        const seen = new Set(itemsRef.current.map((item) => item.id));
+        const firstNew = nextItems.find((item) => !seen.has(item.id));
+        if (firstNew) {
+          setRowBreakIds((ids) =>
+            ids.includes(firstNew.id) ? ids : [...ids, firstNew.id],
+          );
+        }
         setItems((current) => {
           if (!nextItems.length) return current;
           const seen = new Set(current.map((item) => item.id));
@@ -241,6 +257,12 @@ export function CollectionScreen({
   const usableWidth = window.width - PAGE_PADDING * 2;
   const coverWidth = (usableWidth - SHELF_GAP * (columns - 1)) / columns;
 
+  const columnBreaks = useMemo(() => {
+    if (!rowBreakIds.length) return new Set<string>();
+    const present = new Set(items.map((item) => item.id));
+    return new Set(rowBreakIds.filter((id) => present.has(id)));
+  }, [items, rowBreakIds]);
+
   const rows = useMemo<Row[]>(() => {
     if (view === 'index') {
       return groups.flatMap((group) => [
@@ -259,10 +281,7 @@ export function CollectionScreen({
     }
 
     const realRows = groups.flatMap((group) => {
-      const chunks: CollectionItem[][] = [];
-      for (let index = 0; index < group.items.length; index += columns) {
-        chunks.push(group.items.slice(index, index + columns));
-      }
+      const chunks = chunkShelfItems(group.items, columns, columnBreaks);
       return [
         {
           kind: 'header' as const,
@@ -287,7 +306,7 @@ export function CollectionScreen({
         key: `skel:${index}`,
       })),
     ];
-  }, [columns, groups, hasMore, items.length, loadMoreError, view]);
+  }, [columnBreaks, columns, groups, hasMore, items.length, loadMoreError, view]);
 
   const chooseSort = (next: SortKey) => {
     if (next === sort) return;

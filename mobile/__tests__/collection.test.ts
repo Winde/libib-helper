@@ -1,11 +1,38 @@
 import {
   buildShelves,
+  chunkShelfItems,
   collectionStats,
   normalizeCollectionItems,
   primaryCreator,
   serverSortKey,
   titleSortKey,
 } from '../src/collection';
+
+describe('chunkShelfItems', () => {
+  const items = normalizeCollectionItems(
+    Array.from({ length: 8 }, (_, index) => ({
+      id: String(index),
+      title: `Title ${index}`,
+    })),
+  );
+
+  it('starts a new row at a page boundary instead of backfilling the previous row', () => {
+    expect(
+      chunkShelfItems(items.slice(0, 5), 3).map((row) => row.map((item) => item.id)),
+    ).toEqual([
+      ['0', '1', '2'],
+      ['3', '4'],
+    ]);
+
+    expect(
+      chunkShelfItems(items, 3, new Set(['5'])).map((row) => row.map((item) => item.id)),
+    ).toEqual([
+      ['0', '1', '2'],
+      ['3', '4'],
+      ['5', '6', '7'],
+    ]);
+  });
+});
 
 describe('normalizeCollectionItems', () => {
   it('reads snake_case, camelCase, arrays and objects from the Libib payload', () => {
