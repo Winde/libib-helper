@@ -35,6 +35,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import * as Haptics from 'expo-haptics';
 import { CollectionScreen } from '../src/CollectionScreen';
+import { getCache, MemoryCacheStorage, setCacheStorageForTests } from '../src/cache';
+import { normalizeCollectionItems } from '../src/collection';
 import { clearBoxSizeCache, rememberBoxSize } from '../src/boxSizes';
 import {
   getItemPage,
@@ -121,6 +123,7 @@ beforeEach(async () => {
   jest.clearAllMocks();
   await AsyncStorage.clear();
   clearBoxSizeCache();
+  setCacheStorageForTests(new MemoryCacheStorage());
   mockGetItemPage.mockReset();
   mockGetItemPage.mockResolvedValue(page(rawItems));
 });
@@ -145,6 +148,31 @@ describe('CollectionScreen loading and shelves', () => {
     });
 
     expect(await screen.findByText('This shelf is waiting')).toBeTruthy();
+  });
+
+  it('paints cached items first and keeps them when Libib is offline', async () => {
+    const cache = await getCache();
+    await cache.upsertPage(
+      9,
+      normalizeCollectionItems([{ id: 'cached-1', title: 'Cached Alpha' }]),
+    );
+    mockGetItemPage.mockRejectedValue(new Error('offline'));
+
+    await renderScreen();
+
+    expect(await screen.findByText('Cached Alpha')).toBeTruthy();
+    expect(await screen.findByText(/Showing the saved copy/)).toBeTruthy();
+    expect(screen.queryByText('Could not load this collection.')).toBeNull();
+    expect(mockGetItemPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens the backup sheet from the top bar', async () => {
+    await renderScreen();
+    await screen.findByText('Back up');
+
+    await fireEvent.press(screen.getByText('Back up'));
+
+    expect(await screen.findByText('Back up library')).toBeTruthy();
   });
 
   it('loads the first page, then the next page only when scrolled', async () => {

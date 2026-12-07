@@ -12,6 +12,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { getItemPage, LibibError, type LibibLibrary, type LibibSession } from './libib';
+import { getCache, type CacheHandle } from './cache';
 import type { AdapterSettings } from './adapters/types';
 import {
   buildShelves,
@@ -47,6 +48,7 @@ import {
 } from './shelves/shelves';
 import { ItemDetail } from './shelves/detail';
 import { CoverPicker } from './shelves/CoverPicker';
+import { BackupSheet } from './BackupSheet';
 import { styles } from './shelves/styles';
 
 type Row =
@@ -56,9 +58,28 @@ type Row =
   | { kind: 'skeleton'; key: string }
   | { kind: 'gap'; key: string };
 
+const PAGE_SIZE = 50;
+
+function relativeTime(from: number): string {
+  const minutes = Math.max(0, Math.round((Date.now() - from) / 60_000));
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.round(hours / 24)}d ago`;
+}
+
+function mergeItems(current: CollectionItem[], next: CollectionItem[]): CollectionItem[] {
+  if (!next.length) return current;
+  const seen = new Set(current.map((item) => item.id));
+  const fresh = next.filter((item) => !seen.has(item.id));
+  return fresh.length ? [...current, ...fresh] : current;
+}
+
 export function CollectionScreen({
   session,
   library,
+  libraries,
   adapterIds,
   apiKeys = {},
   onClose,
@@ -66,6 +87,7 @@ export function CollectionScreen({
 }: {
   session: LibibSession;
   library: LibibLibrary;
+  libraries?: LibibLibrary[];
   adapterIds?: string[];
   apiKeys?: AdapterSettings;
   onClose: () => void;
@@ -81,11 +103,14 @@ export function CollectionScreen({
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  const [stale, setStale] = useState(false);
+  const [cacheAsOf, setCacheAsOf] = useState<number | null>(null);
   const [sort, setSort] = useState<SortKey>('title');
   const [view, setView] = useState<ViewMode>('shelves');
   const [attempt, setAttempt] = useState(0);
   const [selected, setSelected] = useState<CollectionItem | null>(null);
   const [coverItem, setCoverItem] = useState<CollectionItem | null>(null);
+  const [backupOpen, setBackupOpen] = useState(false);
   const [boxSizes, setBoxSizes] = useState<BoxSizeMap>({});
   /** First item of each loaded page: a shelf row always starts there. */
   const [rowBreakIds, setRowBreakIds] = useState<string[]>([]);
@@ -96,6 +121,7 @@ export function CollectionScreen({
   const loadMoreErrorRef = useRef<string | null>(null);
   const generationRef = useRef(0);
   const itemsRef = useRef<CollectionItem[]>([]);
+  const cacheRef = useRef<CacheHandle | null>(null);
 
   useEffect(() => {
     itemsRef.current = items;
@@ -132,10 +158,33 @@ export function CollectionScreen({
     hasMoreRef.current = true;
     loadingMoreRef.current = false;
 
-    getItemPage(session, library.id, 0, serverSortKey(sort))
-      .then((page) => {
+    void (async () => {
+      let cached: CollectionItem[] = [];
+
+      try {
+        const cache = await getCache();
         if (!active || generation !== generationRef.current) return;
-        setItems(normalizeCollectionItems(page.items));
+        cacheRef.current = cache;
+        const snapshot = cache.snapshot(library.id);
+        setCacheAsOf(snapshot.lastSeenAt ?? null);
+        cached = cache.page(library.id, sort, 0, PAGE_SIZE);
+        if (cached.length) {
+          itemsRef.current = cached;
+          setItems(cached);
+          offsetRef.current = cached.length;
+          setLoading(false);
+          setStale(true);
+        }
+      } catch {
+        // Cache is best-effort; the network request below is still attempted.
+      }
+
+      try {
+        const page = await getItemPage(session, library.id, 0, serverSortKey(sort));
+        if (!active || generation !== generationRef.current) return;
+        const nextItems = normalizeCollectionItems(page.items);
+        setItems(nextItems);
+        itemsRef.current = nextItems;
         const nextOffset =
           page.nextOffset !== undefined && page.nextOffset > 0
             ? page.nextOffset
@@ -149,11 +198,25 @@ export function CollectionScreen({
         setHasMore(!done);
         setLoading(false);
         setRefreshing(false);
-      })
-      .catch((nextError) => {
+        setError(null);
+        setStale(false);
+        setCacheAsOf(Date.now());
+        if (cacheRef.current) {
+          void cacheRef.current
+            .upsertPage(library.id, nextItems)
+            .catch(() => undefined);
+        }
+      } catch (nextError) {
         if (!active || generation !== generationRef.current) return;
         if (nextError instanceof LibibError && nextError.outcome === 'logout') {
           onLogout();
+          return;
+        }
+        if (cached.length) {
+          setLoading(false);
+          setRefreshing(false);
+          setError(null);
+          setStale(true);
           return;
         }
         setItems([]);
@@ -162,7 +225,8 @@ export function CollectionScreen({
         setError(nextError instanceof Error ? nextError.message : 'Could not load this collection.');
         setLoading(false);
         setRefreshing(false);
-      });
+      }
+    })();
 
     return () => {
       active = false;
@@ -179,6 +243,18 @@ export function CollectionScreen({
 
     const generation = generationRef.current;
     const offset = offsetRef.current;
+    const cache = cacheRef.current;
+    const cached = cache?.page(library.id, sort, offset, PAGE_SIZE) ?? [];
+
+    if (cached.length) {
+      const seen = new Set(itemsRef.current.map((item) => item.id));
+      const firstNew = cached.find((item) => !seen.has(item.id));
+      if (firstNew) {
+        setRowBreakIds((ids) => (ids.includes(firstNew.id) ? ids : [...ids, firstNew.id]));
+      }
+      setItems((current) => mergeItems(current, cached));
+      setStale(true);
+    }
 
     getItemPage(session, library.id, offset, serverSortKey(sort))
       .then((page) => {
@@ -191,12 +267,12 @@ export function CollectionScreen({
             ids.includes(firstNew.id) ? ids : [...ids, firstNew.id],
           );
         }
-        setItems((current) => {
-          if (!nextItems.length) return current;
-          const seen = new Set(current.map((item) => item.id));
-          const fresh = nextItems.filter((item) => !seen.has(item.id));
-          return fresh.length ? [...current, ...fresh] : current;
-        });
+        setItems((current) => mergeItems(current, nextItems));
+        if (cache) {
+          void cache.upsertPage(library.id, nextItems).catch(() => undefined);
+        }
+        setStale(false);
+        setCacheAsOf(Date.now());
         const nextOffset =
           page.nextOffset !== undefined && page.nextOffset > offset
             ? page.nextOffset
@@ -215,6 +291,10 @@ export function CollectionScreen({
         if (generation !== generationRef.current) return;
         if (nextError instanceof LibibError && nextError.outcome === 'logout') {
           onLogout();
+          return;
+        }
+        if (cached.length) {
+          setStale(true);
           return;
         }
         const message =
@@ -366,19 +446,30 @@ export function CollectionScreen({
       ? `Showing ${items.length} of ${library.unique_count} items`
       : `Showing ${items.length} ${items.length === 1 ? 'item' : 'items'}`;
 
+  const backupLibraries = libraries && libraries.length ? libraries : [library];
+
   const listIntro = (
-    <View style={styles.listIntro}>
-      <View style={styles.introRule} />
-      <Text style={styles.shelfHint}>
-        {hasMore
-          ? `${loadedSummary} · scroll for more.`
-          : view === 'shelves'
-            ? `Sorted into ${plural(groups.length, 'shelf', 'shelves')}. Tap a ${
-                isGameShelf ? 'box' : 'cover'
-              } to open the card.`
-            : `Every item in one index. Tap a row to open the card.`}
-      </Text>
-      <View style={styles.introRule} />
+    <View>
+      <View style={styles.listIntro}>
+        <View style={styles.introRule} />
+        <Text style={styles.shelfHint}>
+          {hasMore
+            ? `${loadedSummary} · scroll for more.`
+            : view === 'shelves'
+              ? `Sorted into ${plural(groups.length, 'shelf', 'shelves')}. Tap a ${
+                  isGameShelf ? 'box' : 'cover'
+                } to open the card.`
+              : `Every item in one index. Tap a row to open the card.`}
+        </Text>
+        <View style={styles.introRule} />
+      </View>
+      {stale ? (
+        <Text style={styles.staleNotice}>
+          {`Showing the saved copy${
+            cacheAsOf ? ` · last seen ${relativeTime(cacheAsOf)}` : ''
+          }`}
+        </Text>
+      ) : null}
     </View>
   );
 
@@ -428,6 +519,7 @@ export function CollectionScreen({
             count={library.unique_count}
             kind={shelfKind}
             onClose={onClose}
+            onBackup={() => setBackupOpen(true)}
           />
           <Controls
             sort={sort}
@@ -445,6 +537,12 @@ export function CollectionScreen({
           </Text>
           <Text style={styles.loadingMeta}>Asking Libib for the first shelf</Text>
         </View>
+        <BackupSheet
+          visible={backupOpen}
+          session={session}
+          libraries={backupLibraries}
+          onClose={() => setBackupOpen(false)}
+        />
       </View>
     );
   }
@@ -458,6 +556,7 @@ export function CollectionScreen({
           count={library.unique_count || stats.items}
           kind={shelfKind}
           onClose={onClose}
+          onBackup={() => setBackupOpen(true)}
         />
         <Controls
           sort={sort}
@@ -547,6 +646,13 @@ export function CollectionScreen({
           }}
         />
       ) : null}
+
+      <BackupSheet
+        visible={backupOpen}
+        session={session}
+        libraries={backupLibraries}
+        onClose={() => setBackupOpen(false)}
+      />
     </View>
   );
 }
@@ -556,11 +662,13 @@ function TopBar({
   count,
   kind,
   onClose,
+  onBackup,
 }: {
   library: LibibLibrary;
   count: number;
   kind: ShelfKind;
   onClose: () => void;
+  onBackup: () => void;
 }) {
   return (
     <View style={styles.topBar}>
@@ -577,6 +685,16 @@ function TopBar({
           {library.title}
         </Text>
       </View>
+
+      <Pressable
+        onPress={onBackup}
+        accessibilityRole="button"
+        accessibilityLabel="Back up this library"
+        hitSlop={6}
+        style={({ pressed }) => [styles.backupButton, pressed && styles.backupButtonPressed]}
+      >
+        <Text style={styles.backupButtonText}>Back up</Text>
+      </Pressable>
 
       <View style={styles.countPill}>
         <Text style={styles.countPillText}>{count}</Text>

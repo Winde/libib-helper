@@ -113,6 +113,24 @@ export const styles = StyleSheet.create({
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
   },
+  backupButton: {
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: 'rgba(201, 162, 74, 0.38)',
+    backgroundColor: 'rgba(201, 162, 74, 0.10)',
+  },
+  backupButtonPressed: {
+    opacity: 0.7,
+  },
+  backupButtonText: {
+    color: room.brassSoft,
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+    textTransform: 'uppercase',
+  },
   controls: {
     paddingBottom: 10,
     borderBottomWidth: 1,
@@ -210,6 +228,15 @@ export const styles = StyleSheet.create({
     lineHeight: 14,
     textAlign: 'center',
     flexShrink: 1,
+  },
+  staleNotice: {
+    color: room.brassSoft,
+    fontSize: 10,
+    lineHeight: 14,
+    letterSpacing: 0.3,
+    textAlign: 'center',
+    paddingHorizontal: PAGE_PADDING,
+    paddingTop: 6,
   },
   groupHeader: {
     flexDirection: 'row',

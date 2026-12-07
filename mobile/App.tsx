@@ -338,6 +338,7 @@ function Root() {
     <ScannerScreen
       session={session}
       library={library}
+      libraries={libraries ?? []}
       adapterIds={scanAdapterIds}
       apiKeys={apiKeys}
       onSaveAdapters={(ids) => handleSaveAdapters(library.id, ids)}
@@ -575,6 +576,7 @@ function LibraryScreen({
 function ScannerScreen({
   session,
   library,
+  libraries,
   adapterIds,
   apiKeys,
   onSaveAdapters,
@@ -584,6 +586,7 @@ function ScannerScreen({
 }: {
   session: LibibSession;
   library: LibibLibrary;
+  libraries: LibibLibrary[];
   adapterIds: string[];
   apiKeys: AdapterSettings;
   onSaveAdapters: (ids: string[]) => void | Promise<void>;
@@ -778,6 +781,7 @@ function ScannerScreen({
         key={library.id}
         session={session}
         library={library}
+        libraries={libraries}
         adapterIds={adapterIds}
         apiKeys={apiKeys}
         onClose={() => setShowCollection(false)}

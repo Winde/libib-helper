@@ -124,6 +124,7 @@ import {
   saveSession,
 } from '../src/storage';
 import { checkForUpdate } from '../src/updater';
+import { MemoryCacheStorage, setCacheStorageForTests } from '../src/cache';
 
 const mockLogin = jest.mocked(login);
 const mockGetLibraries = jest.mocked(getLibraries);
@@ -186,6 +187,7 @@ async function scan(code = '9780786970100') {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  setCacheStorageForTests(new MemoryCacheStorage());
   mockLoadSession.mockResolvedValue(null);
   mockLoadLibrary.mockResolvedValue(null);
   mockLoadAdapterConfig.mockResolvedValue({ version: 1, byLibrary: {} });
