@@ -22,3 +22,6 @@ mobile/.expo/
 
 # Local cover-rendering lab (not shipped)
 /mockups/
+
+# Export probe output (contains personal library data)
+/tools/export-probe/

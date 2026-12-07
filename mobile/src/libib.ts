@@ -415,6 +415,82 @@ export async function getAllItems(
   return all.slice(0, maxItems);
 }
 
+export interface CollectionCsvExport {
+  csv: string;
+  filename?: string;
+}
+
+function htmlInputValue(html: string, name: string): string | undefined {
+  const tag = html.match(new RegExp(`<input\\b[^>]*name=["']${name}["'][^>]*>`, 'i'))?.[0];
+  return tag?.match(/\bvalue=["']([^"']*)["']/i)?.[1];
+}
+
+function responseHeader(headers: string, name: string): string | undefined {
+  const match = headers.match(new RegExp(`^${name}:\\s*(.+)$`, 'mi'));
+  return match?.[1]?.trim();
+}
+
+/**
+ * Downloads one collection's CSV through the website's Settings export form.
+ * The mobile endpoints have no export call; this reuses the web session cookie
+ * captured at login and the form's `maisc` token. Callers should treat any
+ * failure as "Libib unavailable" and fall back to the local cache.
+ */
+export async function exportCollectionCsv(
+  session: LibibSession,
+  libraryId: number,
+): Promise<CollectionCsvExport> {
+  if (!session.cookie) {
+    throw new LibibError('Export needs a Libib web session. Please sign in again.');
+  }
+
+  const settings = await xhrRequest({
+    method: 'GET',
+    path: '/settings',
+    session,
+    headers: {
+      Accept: 'text/html,application/xhtml+xml',
+      Origin: BASE_URL,
+      Referer: `${BASE_URL}/settings`,
+    },
+  });
+
+  const maisc = htmlInputValue(settings.text, 'maisc');
+  if (!maisc) {
+    throw new LibibError('Could not open Libib settings. Please sign in again.', 'logout');
+  }
+
+  const body = [
+    `maisc=${encodeURIComponent(maisc)}`,
+    'settings-export-library-submit=Export',
+    `settings-library-export-id=${libraryId}`,
+  ].join('&');
+
+  const result = await xhrRequest({
+    method: 'POST',
+    path: '/settings/export-library/submit',
+    session,
+    headers: {
+      Accept: 'text/csv,text/html;q=0.9,*/*;q=0.8',
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Origin: BASE_URL,
+      Referer: `${BASE_URL}/settings`,
+    },
+    body,
+    timeoutMs: 60000,
+  });
+
+  const contentType = responseHeader(result.headers, 'Content-Type') ?? '';
+  if (!/text\/csv/i.test(contentType)) {
+    throw new LibibError('Libib did not return a CSV file. The session may have expired.');
+  }
+
+  const disposition = responseHeader(result.headers, 'Content-Disposition') ?? '';
+  const filename = disposition.match(/filename="?([^";]+)"?/i)?.[1];
+
+  return { csv: result.text, filename };
+}
+
 export async function manualEntry(
   session: LibibSession,
   formData: Record<string, unknown>,

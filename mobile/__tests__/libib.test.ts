@@ -3,6 +3,7 @@ import {
   addItemByBarcode,
   createLibrary,
   createManualEntry,
+  exportCollectionCsv,
   getAllItems,
   getItemPage,
   getItems,
@@ -755,5 +756,71 @@ describe('sessionWarnings', () => {
   it('returns an empty list for other errors', () => {
     expect(sessionWarnings(new Error('other'))).toEqual([]);
     expect(sessionWarnings('string')).toEqual([]);
+  });
+});
+
+describe('exportCollectionCsv', () => {
+  it('reads the form token from settings and posts the collection id', async () => {
+    respond = (request): FakeResponse => {
+      if (request.method === 'GET') {
+        return {
+          text: '<form><input type="hidden" name="maisc" value="token-1"></form>',
+        };
+      }
+      return {
+        text: 'id,title\nabc,Alpha\n',
+        headers:
+          'Content-Type: text/csv;charset=UTF-8\r\n' +
+          'Content-Disposition: attachment;filename="library_20261207.csv"',
+      };
+    };
+
+    await expect(exportCollectionCsv(session, 9)).resolves.toEqual({
+      csv: 'id,title\nabc,Alpha\n',
+      filename: 'library_20261207.csv',
+    });
+
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toMatchObject({
+      method: 'GET',
+      url: `${BASE}/settings`,
+      headers: { Cookie: 'PHPSESSID=cookie-abc' },
+    });
+    expect(requests[1]).toMatchObject({
+      method: 'POST',
+      url: `${BASE}/settings/export-library/submit`,
+      headers: {
+        Cookie: 'PHPSESSID=cookie-abc',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+    });
+    expect(requests[1].body).toBe(
+      'maisc=token-1&settings-export-library-submit=Export&settings-library-export-id=9',
+    );
+  });
+
+  it('needs the web session cookie captured at login', async () => {
+    await expect(
+      exportCollectionCsv({ ...session, cookie: undefined }, 9),
+    ).rejects.toThrow('web session');
+    expect(requests).toHaveLength(0);
+  });
+
+  it('reports a settings page without the export token as an expired session', async () => {
+    respond = () => ({ text: '<html>Please sign in</html>' });
+
+    const error = await exportCollectionCsv(session, 9).catch((cause) => cause);
+    expect(error).toBeInstanceOf(LibibError);
+    expect(error).toMatchObject({ outcome: 'logout' });
+    expect(requests).toHaveLength(1);
+  });
+
+  it('rejects a response that is not a CSV', async () => {
+    respond = (request): FakeResponse =>
+      request.method === 'GET'
+        ? { text: '<input name="maisc" value="token-1">' }
+        : { text: '<html>login</html>', headers: 'Content-Type: text/html' };
+
+    await expect(exportCollectionCsv(session, 9)).rejects.toThrow('did not return a CSV');
   });
 });
