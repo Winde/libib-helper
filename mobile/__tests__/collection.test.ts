@@ -224,6 +224,23 @@ describe('grouping and sorting', () => {
     ).toEqual(['J.R.R. Tolkien', 'Frank Herbert', 'Klaus Teuber']);
   });
 
+  it('starts a new shelf run when a group label reappears, so paging never grows an earlier shelf', () => {
+    const interleaved = normalizeCollectionItems([
+      { id: 1, title: 'Alpha' },
+      { id: 2, title: 'Dune' },
+      { id: 3, title: 'Aurora' },
+    ]);
+    const shelves = buildShelves(interleaved, 'title', { preserveOrder: true });
+
+    expect(shelves).toHaveLength(3);
+    expect(shelves.map((shelf) => shelf.items.map((item) => item.id))).toEqual([
+      ['1'],
+      ['2'],
+      ['3'],
+    ]);
+    expect(new Set(shelves.map((shelf) => shelf.key)).size).toBe(3);
+  });
+
   it('does not re-sort the recent shelf', () => {
     const ordered = normalizeCollectionItems([
       { id: 3, title: 'Newest', created_at: '2020-01-01' },

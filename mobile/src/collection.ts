@@ -500,26 +500,42 @@ function groupedBy(
   });
 }
 
-/** Groups items as they arrive without reordering them or their shelves. */
+/**
+ * Groups items as they arrive without reordering them or their shelves.
+ *
+ * A label that reappears after another label starts a new shelf run instead of
+ * growing the earlier shelf. That keeps paging append-only: later pages can
+ * only extend the last run or add runs at the end, never insert a shelf above
+ * the reader.
+ */
 function groupedInOrder(
   items: CollectionItem[],
   valueOf: (item: CollectionItem) => string[],
   unknownLabel: string,
 ): ShelfGroup[] {
-  const groups = new Map<string, ShelfGroup>();
+  const groups: ShelfGroup[] = [];
+  let run = 0;
 
   for (const item of items) {
-    const values = valueOf(item).map((value) => value.trim()).filter(Boolean);
-    const labels = values.length ? Array.from(new Set(values)) : [unknownLabel];
-    for (const label of labels) {
-      const key = label.toLowerCase();
-      const group = groups.get(key);
-      if (group) group.items.push(item);
-      else groups.set(key, { key, title: label, items: [item] });
+    const values = valueOf(item)
+      .map((value) => value.trim())
+      .filter(Boolean);
+    const label = values[0] ?? unknownLabel;
+    const current = groups[groups.length - 1];
+
+    if (!current || current.title !== label) {
+      groups.push({
+        key: `${label.toLowerCase()}#${run}`,
+        title: label,
+        items: [item],
+      });
+      run += 1;
+    } else {
+      current.items.push(item);
     }
   }
 
-  return Array.from(groups.values());
+  return groups;
 }
 
 export interface BuildShelvesOptions {
