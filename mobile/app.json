@@ -2,7 +2,7 @@
   "expo": {
     "name": "RPG Scanner",
     "slug": "libib-helper",
-    "version": "3.0.0",
+    "version": "3.1.0",
     "orientation": "portrait",
     "scheme": "libibhelper",
     "icon": "./assets/icon.png",
@@ -16,7 +16,7 @@
     },
     "android": {
       "package": "com.libibhelper.app",
-      "versionCode": 32,
+      "versionCode": 33,
       "permissions": [
         "CAMERA",
         "REQUEST_INSTALL_PACKAGES"
