@@ -96,7 +96,7 @@ export type GameBayItem = {
   art: BoxArt;
 };
 
-export type GameBayMode = 'faceOut' | 'spineRow' | 'flatStack' | 'lean' | 'duo';
+export type GameBayMode = 'faceOut' | 'spineRow' | 'flatStack' | 'lean' | 'stackDisplay';
 
 /** Screen-space rectangle of one box, for touch targets. */
 export type BayHit = {
@@ -1038,7 +1038,7 @@ export function planGameBay(
   mode?: GameBayMode,
 ): { specs: BoxSpec[]; camera: BayCamera; mode: GameBayMode } {
   const random = mulberry32(seed);
-  const modes: GameBayMode[] = ['faceOut', 'spineRow', 'flatStack', 'lean', 'duo'];
+  const modes: GameBayMode[] = ['faceOut', 'spineRow', 'flatStack', 'lean', 'stackDisplay'];
   // A bay holds up to five games; only the spine row keeps every box on a
   // wide shelf. The app chunks games into threes, but keep the planner honest.
   const chosen = mode ?? (items.length > 3 ? 'spineRow' : modes[Math.floor(random() * modes.length)]);
@@ -1118,16 +1118,48 @@ export function planGameBay(
       item.lean = (2.5 + index * 0.6) * DEG;
     });
     laidRow(row, 0.05);
-  } else if (chosen === 'duo') {
-    // Featured V: the middle box sits forward, the outer boxes angle away.
+  } else if (chosen === 'stackDisplay') {
+    // A face-out hero beside a sideways stack: the largest box stands while
+    // the other two lie flat, offset enough that both stack covers read.
+    pitch = (24 + random() * 4) * DEG;
     const row = pick(Math.min(3, planned.length));
-    const turns = row.length === 2 ? [-18, 18] : [-24, 0, 24];
-    const depth = row.length === 2 ? [0, 0] : [0, 0.1, 0];
-    row.forEach((item, index) => {
-      item.turn = yaw + turns[index] * DEG + jitter();
-      item.z = depth[index];
+    const hero = row[0];
+    const stacked = row
+      .slice(1)
+      .sort((a, b) => b.faceWidth * b.faceHeight - a.faceWidth * a.faceHeight);
+    const shifts = stacked.length === 2 ? [-0.22, 0.22] : [0];
+    const tilts = stacked.length === 2 ? [5, -5] : [4];
+
+    hero.mode = 'upright';
+    hero.turn = yaw + 6 * DEG + jitter();
+    hero.lean = 2 * DEG;
+
+    let top = 0;
+    stacked.forEach((item, index) => {
+      item.mode = 'flat';
+      item.turn = tilts[index] * side * DEG + jitter(1.2);
+      item.x = item.faceWidth * shifts[index];
+      item.y = -top;
+      item.z = 0;
+      top += item.depth;
     });
-    laidRow(row, 0.05);
+
+    const maxStackWidth = stacked.length
+      ? Math.max(...stacked.map((item) => item.faceWidth))
+      : 0;
+    const stackWidth = maxStackWidth * (stacked.length > 1 ? 1.46 : 1);
+    const heroExtent =
+      Math.abs(hero.faceWidth * Math.cos(hero.turn)) +
+      Math.abs(hero.depth * Math.sin(hero.turn));
+    const gap = 0.08;
+    const total = stackWidth + heroExtent + gap;
+    const stackCenter = -total / 2 + stackWidth / 2;
+    const heroCenter = total / 2 - heroExtent / 2;
+
+    hero.x = heroCenter;
+    stacked.forEach((item) => {
+      item.x = (item.x ?? 0) + stackCenter;
+    });
   } else {
     // Display row: three covers, turned only enough to keep the edges alive.
     const row = pick(Math.min(3, planned.length));
@@ -1141,7 +1173,7 @@ export function planGameBay(
   const used =
     chosen === 'flatStack'
       ? Math.min(3, planned.length)
-      : chosen === 'duo'
+      : chosen === 'stackDisplay'
         ? Math.min(3, planned.length)
         : chosen === 'spineRow'
           ? Math.min(5, planned.length)

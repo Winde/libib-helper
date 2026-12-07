@@ -383,7 +383,7 @@ const ITEMS: GameBayItem[] = [
 ];
 
 describe('planGameBay', () => {
-  const modes: GameBayMode[] = ['faceOut', 'spineRow', 'flatStack', 'lean', 'duo'];
+  const modes: GameBayMode[] = ['faceOut', 'spineRow', 'flatStack', 'lean', 'stackDisplay'];
 
   it('is deterministic for one seed', () => {
     expect(planGameBay(ITEMS, 42, 'faceOut')).toEqual(planGameBay(ITEMS, 42, 'faceOut'));
@@ -519,17 +519,23 @@ describe('planGameBay', () => {
     }
   });
 
-  it('pairs two covers with the third pulled forward', () => {
-    const plan = planGameBay(ITEMS, 9, 'duo');
+  it('stands the largest game beside a sideways stack', () => {
+    const plan = planGameBay(ITEMS, 9, 'stackDisplay');
     expect(plan.specs).toHaveLength(3);
+    const upright = plan.specs.filter((item) => (item.mode ?? 'upright') === 'upright');
+    const flats = plan.specs.filter((item) => item.mode === 'flat');
+    expect(upright).toHaveLength(1);
+    expect(flats).toHaveLength(2);
+    expect(upright[0].id).toBe('large');
+    const hero = upright[0];
     const yaw = plan.camera.yaw;
-    const first = (plan.specs[0].turn ?? 0) - yaw;
-    const second = (plan.specs[2].turn ?? 0) - yaw;
-    expect(Math.sign(first)).toBe(-Math.sign(second));
-    expect(Math.abs(first)).toBeGreaterThan(15 * DEG);
-    expect(Math.abs(plan.specs[1].z ?? 0)).toBeGreaterThan(0.05);
-    for (const item of plan.specs) {
-      expect(Math.abs(Math.cos((item.turn ?? 0) - yaw))).toBeGreaterThan(0.7);
+    expect(Math.abs(Math.cos((hero.turn ?? 0) - yaw))).toBeGreaterThan(0.9);
+
+    const stacked = [...flats].sort((a, b) => (b.y ?? 0) - (a.y ?? 0));
+    expect(stacked[0].x ?? 0).toBeLessThan(stacked[1].x ?? 0);
+    expect(hero.x ?? 0).toBeGreaterThan(Math.max(...flats.map((item) => item.x ?? 0)));
+    for (const flat of flats) {
+      expect(Math.abs(flat.turn ?? 0)).toBeLessThan(10 * DEG);
     }
   });
 
