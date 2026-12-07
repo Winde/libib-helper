@@ -134,6 +134,7 @@ import { File, type Directory } from 'expo-file-system';
 import * as coverAnalysis from '../src/coverAnalysis';
 import {
   chooseBestCover,
+  cropCover,
   prepareLocalCover,
   reviewCoverCandidates,
 } from '../src/coverScore';
@@ -319,5 +320,34 @@ describe('prepareLocalCover', () => {
     mockDecodedImages = [];
 
     expect(await prepareLocalCover('file:///picked/broken.jpg')).toBeNull();
+  });
+});
+
+describe('cropCover', () => {
+  it('applies a user-drawn crop to the original image', async () => {
+    const cover = await cropCover(
+      'file:///picked/photo.jpg',
+      { x: 0.1, y: 0.2, width: 0.5, height: 0.4 },
+      { name: 'manual.png' },
+    );
+
+    expect(cover).toMatchObject({
+      uri: 'file:///cache/rendered.jpg',
+      name: 'manual.jpg',
+      type: 'image/jpeg',
+    });
+  });
+
+  it('keeps a manual crop of a transparent image as PNG', async () => {
+    const cover = await cropCover(
+      'file:///picked/photo.png',
+      { x: 0, y: 0, width: 0.5, height: 0.5 },
+      { name: 'manual.png', hasAlpha: true },
+    );
+
+    expect(cover).toMatchObject({
+      name: 'manual.png',
+      type: 'image/png',
+    });
   });
 });

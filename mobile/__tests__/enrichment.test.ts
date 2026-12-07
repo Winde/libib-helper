@@ -3,7 +3,7 @@ import type { EnrichedBook } from '../src/enrichment';
 import { resolveExternalBook } from '../src/enrichment';
 
 const mockFetch = jest.fn();
-const CACHE_PREFIX = 'libib.enrichment.v6.';
+const CACHE_PREFIX = 'libib.enrichment.v7.';
 const DAY = 24 * 60 * 60 * 1000;
 
 function okText(body: string) {
@@ -832,6 +832,90 @@ describe('web search layer', () => {
       ]),
     );
     expect(mockFetch.mock.calls.some(([url]) => String(url) === bookstoreUrl)).toBe(true);
+  });
+});
+
+describe('cover-only shop matches', () => {
+  const shopCover = 'https://www.kartele33.es/2912-large_default/guia.jpg';
+
+  function shopJson() {
+    return JSON.stringify({
+      products: [
+        {
+          name: 'A Shop Title That Must Not Become Metadata',
+          reference: '9780306406157',
+          canonical_url: 'https://www.kartele33.es/juegos-de-rol/4434-guia.html',
+          cover: { large: { url: shopCover } },
+        },
+      ],
+    });
+  }
+
+  it('adds a shop cover without using its title or other fields as metadata', async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      const value = String(url);
+      if (value.includes('openlibrary.org')) {
+        return okJson(
+          openLibraryPayload({
+            'ISBN:9780306406157': {
+              title: 'Open Library Book',
+              authors: [{ name: 'OL Author' }],
+              publishers: [{ name: 'OL Publisher' }],
+              cover: undefined,
+            },
+          }),
+        );
+      }
+      if (value.includes('kartele33.es') && value.includes('ajax=1')) {
+        return okText(shopJson());
+      }
+      return notFound();
+    });
+
+    const result = await resolveExternalBook('9780306406157');
+
+    expect(result).toMatchObject({
+      title: 'Open Library Book',
+      creators: 'OL Author',
+      publisher: 'OL Publisher',
+    });
+    expect(result?.coverCandidates?.map((candidate) => candidate.url)).toContain(shopCover);
+    expect(result?.title).not.toContain('Shop Title');
+  });
+
+  it('fills a known shelf title when every candidate is cover-only', async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      const value = String(url);
+      if (value.includes('kartele33.es') && value.includes('ajax=1')) {
+        return okText(shopJson());
+      }
+      return notFound();
+    });
+
+    const result = await resolveExternalBook('9780306406157', {
+      title: 'Known Shelf Title',
+    });
+
+    expect(result).toMatchObject({
+      title: 'Known Shelf Title',
+      creators: '',
+      publisher: '',
+    });
+    expect(result?.coverCandidates?.map((candidate) => candidate.url)).toContain(shopCover);
+  });
+
+  it('does not cache a cover-only result for a later barcode scan', async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      const value = String(url);
+      if (value.includes('kartele33.es') && value.includes('ajax=1')) {
+        return okText(shopJson());
+      }
+      return notFound();
+    });
+
+    await resolveExternalBook('9780306406157', { title: 'Known Shelf Title' });
+
+    expect(await AsyncStorage.getItem(`${CACHE_PREFIX}9780306406157`)).toBeFalsy();
   });
 });
 

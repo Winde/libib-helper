@@ -1659,4 +1659,90 @@ export const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 0.3,
   },
+  coverCropScreen: {
+    flex: 1,
+    backgroundColor: room.bottom,
+  },
+  coverCropHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: PAGE_PADDING,
+    paddingBottom: 10,
+  },
+  coverCropCancel: {
+    paddingVertical: 6,
+    paddingHorizontal: 2,
+  },
+  coverCropCancelText: {
+    color: room.brassSoft,
+    fontSize: 12,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
+  coverCropStage: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+  },
+  coverCropLoading: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 160,
+  },
+  coverCropShade: {
+    position: 'absolute',
+    backgroundColor: 'rgba(5, 3, 2, 0.68)',
+  },
+  coverCropRect: {
+    position: 'absolute',
+    borderWidth: 2,
+    borderColor: room.brass,
+    backgroundColor: 'transparent',
+  },
+  coverCropHandle: {
+    position: 'absolute',
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: room.brass,
+    borderWidth: 2,
+    borderColor: room.brassInk,
+  },
+  coverCropHandleNw: {
+    left: -13,
+    top: -13,
+  },
+  coverCropHandleNe: {
+    right: -13,
+    top: -13,
+  },
+  coverCropHandleSw: {
+    left: -13,
+    bottom: -13,
+  },
+  coverCropHandleSe: {
+    right: -13,
+    bottom: -13,
+  },
+  coverCropHint: {
+    color: room.paperMuted,
+    fontSize: 12,
+    lineHeight: 18,
+    textAlign: 'center',
+    paddingHorizontal: 26,
+    paddingTop: 10,
+  },
+  coverCropActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: PAGE_PADDING,
+    paddingTop: 14,
+  },
+  coverCropApply: {
+    flex: 1,
+    marginTop: 0,
+  },
 });

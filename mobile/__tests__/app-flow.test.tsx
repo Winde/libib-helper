@@ -89,6 +89,7 @@ jest.mock('../src/enrichment', () => ({
 jest.mock('../src/coverScore', () => ({
   reviewCoverCandidates: jest.fn(async () => []),
   chooseCoverFromReviews: jest.fn(() => null),
+  cropCover: jest.fn(),
 }));
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';

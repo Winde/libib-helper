@@ -3,12 +3,19 @@ jest.mock('../src/adapters', () => ({
   resolveWithAdapters: jest.fn(),
 }));
 
+jest.mock('../src/enrichment', () => ({
+  clearEnrichmentCache: jest.fn(),
+  resolveShopCoverCandidates: jest.fn(),
+}));
+
 import { defaultAdapterIds, resolveWithAdapters } from '../src/adapters';
+import { resolveShopCoverCandidates } from '../src/enrichment';
 import type { CollectionItem } from '../src/collection';
 import { itemBarcode, itemCoverCandidates } from '../src/shelves/coverCandidates';
 
 const mockResolve = jest.mocked(resolveWithAdapters);
 const mockDefaults = jest.mocked(defaultAdapterIds);
+const mockShopCovers = jest.mocked(resolveShopCoverCandidates);
 
 function item(overrides: Partial<CollectionItem> = {}): CollectionItem {
   return {
@@ -37,6 +44,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockDefaults.mockReturnValue(['rpg']);
   mockResolve.mockResolvedValue(null);
+  mockShopCovers.mockResolvedValue([]);
 });
 
 describe('itemBarcode', () => {
@@ -78,6 +86,7 @@ describe('itemCoverCandidates', () => {
       ['rpg'],
       expect.objectContaining({ digits: '9780306406157' }),
       {},
+      { title: 'Alpha' },
     );
     expect(candidates.map((candidate) => candidate.url)).toEqual(
       expect.arrayContaining([
@@ -93,7 +102,37 @@ describe('itemCoverCandidates', () => {
     });
 
     expect(mockDefaults).toHaveBeenCalledWith('RPG Shelf');
-    expect(mockResolve).toHaveBeenCalledWith(['rpg'], expect.anything(), {});
+    expect(mockResolve).toHaveBeenCalledWith(['rpg'], expect.anything(), {}, {
+      title: 'Alpha',
+    });
+  });
+
+  it('finds shop covers for a publisher EAN that is not an ISBN', async () => {
+    mockShopCovers.mockResolvedValue([
+      {
+        url: 'https://quinto-elemento.es/67664-large_default/vileborn.jpg',
+        source: 'quinto-elemento.es',
+        position: 0,
+      },
+    ]);
+
+    const candidates = await itemCoverCandidates(
+      item({
+        isbn13: '',
+        upc: '8436625615992',
+        title: 'Vileborn - Libro básico',
+        coverUrl: 'https://libib.example.com/now.jpg',
+      }),
+      { adapterIds: ['rpg'] },
+    );
+
+    expect(mockShopCovers).toHaveBeenCalledWith('8436625615992', 'Vileborn - Libro básico');
+    expect(candidates.map((candidate) => candidate.url)).toEqual(
+      expect.arrayContaining([
+        'https://quinto-elemento.es/67664-large_default/vileborn.jpg',
+        'https://libib.example.com/now.jpg',
+      ]),
+    );
   });
 
   it('keeps the current cover when a provider fails', async () => {

@@ -43,6 +43,7 @@ jest.mock('../src/coverScore', () => {
     ...actual,
     reviewCoverCandidates: jest.fn(async () => []),
     prepareLocalCover: jest.fn(async () => null),
+    cropCover: jest.fn(),
   };
 });
 
@@ -55,6 +56,7 @@ jest.mock('../src/libib', () => {
 });
 
 import { render, screen, userEvent, waitFor } from '@testing-library/react-native';
+import { Image } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import {
   LibibError,
@@ -64,6 +66,7 @@ import {
 import type { CoverCandidate } from '../src/adapters/types';
 import type { CollectionItem } from '../src/collection';
 import {
+  cropCover,
   prepareLocalCover,
   reviewCoverCandidates,
   type CoverCandidateReview,
@@ -75,6 +78,7 @@ import { itemCoverCandidates } from '../src/shelves/coverCandidates';
 const mockCandidates = jest.mocked(itemCoverCandidates);
 const mockReview = jest.mocked(reviewCoverCandidates);
 const mockPrepare = jest.mocked(prepareLocalCover);
+const mockCrop = jest.mocked(cropCover);
 const mockUpload = jest.mocked(uploadCover);
 const mockLaunchLibrary = jest.mocked(ImagePicker.launchImageLibraryAsync);
 const mockLaunchCamera = jest.mocked(ImagePicker.launchCameraAsync);
@@ -123,6 +127,8 @@ function review(overrides: Partial<CoverCandidateReview> = {}): CoverCandidateRe
     analysis: { crop: { x: 0.1, y: 0.1, width: 0.8, height: 0.9 } } as never,
     cover: { uri: 'file:///crop/alt.jpg', name: 'alt.jpg', type: 'image/jpeg' },
     previewUrl: 'file:///crop/alt.jpg',
+    sourceUri: 'file:///cache/original.jpg',
+    hasAlpha: false,
     current: false,
     ...overrides,
   };
@@ -132,6 +138,8 @@ function localReview(): LocalCoverReview {
   return {
     cover: { uri: 'file:///crop/local.jpg', name: 'local.jpg', type: 'image/jpeg' },
     previewUrl: 'file:///crop/local.jpg',
+    sourceUri: 'file:///picked/photo.jpg',
+    hasAlpha: false,
     analysis: { crop: { x: 0, y: 0, width: 1, height: 1 } } as never,
     score: 90,
   };
@@ -175,7 +183,15 @@ beforeEach(() => {
   mockCandidates.mockResolvedValue([]);
   mockReview.mockResolvedValue([]);
   mockPrepare.mockResolvedValue(null);
+  mockCrop.mockResolvedValue({
+    uri: 'file:///crop/manual.jpg',
+    name: 'manual.jpg',
+    type: 'image/jpeg',
+  });
   mockUpload.mockResolvedValue({ outcome: 'success' });
+  jest
+    .spyOn(Image, 'getSize')
+    .mockImplementation((_uri, success) => success(1000, 1000));
   mockLibraryPermission.mockResolvedValue({ granted: true } as never);
   mockCameraPermission.mockResolvedValue({ granted: true } as never);
   mockLaunchLibrary.mockResolvedValue({ canceled: true, assets: null } as never);
@@ -402,6 +418,34 @@ describe('CoverPicker', () => {
     mockUpload.mockRejectedValueOnce(new LibibError('expired', 'logout'));
     await user.press(screen.getByLabelText('Use this cover'));
     await waitFor(() => expect(onLogout).toHaveBeenCalled());
+  });
+
+  it('applies a manual crop to the selected provider image', async () => {
+    const url = 'https://shop.example.com/alt.jpg';
+    mockCandidates.mockResolvedValue([candidate(url)]);
+    mockReview.mockImplementation(async (candidates, options) => {
+      const next = review({ url: candidates?.[0]?.url ?? url });
+      options?.onReview?.(next);
+      return [next];
+    });
+    await renderPicker();
+
+    await screen.findByText('1 images found');
+    await user.press(screen.getByLabelText('Crop this cover'));
+    expect(await screen.findByText('CROP COVER')).toBeTruthy();
+
+    await user.press(screen.getByTestId('cover-crop-apply'));
+    await waitFor(() => expect(mockCrop).toHaveBeenCalled());
+    expect(await screen.findByText('Manually cropped. Adjust it again any time.')).toBeTruthy();
+
+    await user.press(screen.getByLabelText('Use this cover'));
+    await waitFor(() =>
+      expect(mockUpload).toHaveBeenCalledWith(session, 'join-1', {
+        uri: 'file:///crop/manual.jpg',
+        name: 'manual.jpg',
+        type: 'image/jpeg',
+      }),
+    );
   });
 
   it('closes from the header', async () => {

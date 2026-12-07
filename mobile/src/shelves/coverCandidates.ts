@@ -2,6 +2,10 @@ import { defaultAdapterIds, resolveWithAdapters } from '../adapters';
 import { rankCoverCandidates } from '../adapters/covers';
 import type { AdapterSettings, CoverCandidate } from '../adapters/types';
 import type { CollectionItem } from '../collection';
+import {
+  clearEnrichmentCache,
+  resolveShopCoverCandidates,
+} from '../enrichment';
 import { normalizeBarcode, type NormalizedBarcode } from '../isbn';
 
 /**
@@ -42,8 +46,21 @@ export async function itemCoverCandidates(
     : defaultAdapterIds(options.libraryTitle ?? item.title);
 
   try {
-    const outcome = await resolveWithAdapters(ids, code, options.settings ?? {});
-    return rankCoverCandidates(outcome?.item.coverCandidates, item.coverUrl, limit);
+    // "Find covers" is an explicit request for a fresh answer. Without this,
+    // an incomplete 24-hour cache entry would keep hiding newly available
+    // covers for the whole session.
+    if (code.isbn13) await clearEnrichmentCache(code.isbn13);
+    const outcome = await resolveWithAdapters(ids, code, options.settings ?? {}, {
+      title: item.title,
+    });
+    let candidates = outcome?.item.coverCandidates;
+    // A publisher EAN is not an ISBN, so the RPG adapter rejects it. The
+    // books it labels can still be found on the RPG shops by that code or by
+    // the known shelf title; only the cover is used.
+    if (!candidates?.length && code.kind === 'ean13' && ids.includes('rpg')) {
+      candidates = await resolveShopCoverCandidates(code.digits, item.title);
+    }
+    return rankCoverCandidates(candidates, item.coverUrl, limit);
   } catch {
     // A cover picker must still open when a provider is offline; the current
     // image and the device upload options remain available.

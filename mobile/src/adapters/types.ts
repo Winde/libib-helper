@@ -62,6 +62,11 @@ export interface AdapterDefaults {
   notes?: string;
 }
 
+export interface LookupOptions {
+  /** Known title, available when re-looking-up an item already on a shelf. */
+  title?: string;
+}
+
 export interface LookupAdapter {
   id: string;
   label: string;
@@ -69,7 +74,11 @@ export interface LookupAdapter {
   description: string;
   itemType: LibibItemType;
   accepts(code: NormalizedBarcode): boolean;
-  resolve(code: NormalizedBarcode, settings: AdapterSettings): Promise<AdapterItem | null>;
+  resolve(
+    code: NormalizedBarcode,
+    settings: AdapterSettings,
+    options?: LookupOptions,
+  ): Promise<AdapterItem | null>;
   defaults?(item: AdapterItem): AdapterDefaults;
 }
 

@@ -1,6 +1,6 @@
 import { isbn10To13, type NormalizedBarcode } from '../isbn';
 import { resolveExternalBook, type EnrichedBook } from '../enrichment';
-import type { AdapterItem, LookupAdapter } from './types';
+import type { AdapterItem, LookupAdapter, LookupOptions } from './types';
 
 function itemFromEnrichedBook(book: EnrichedBook): AdapterItem {
   return {
@@ -21,14 +21,17 @@ function itemFromEnrichedBook(book: EnrichedBook): AdapterItem {
   };
 }
 
-async function resolveBook(code: NormalizedBarcode): Promise<AdapterItem | null> {
+async function resolveBook(
+  code: NormalizedBarcode,
+  options: LookupOptions = {},
+): Promise<AdapterItem | null> {
   const isbn13 = code.isbn13 ?? (code.isbn10 ? isbn10To13(code.isbn10) : undefined);
   if (!isbn13) return null;
 
   // Enrichment owns the RPG source list, the Spanish ISBN shortcut, the
   // retailer/Open Library quality merge and the cache. The adapter only
   // translates its result into the collection-neutral shape.
-  const book = await resolveExternalBook(isbn13);
+  const book = await resolveExternalBook(isbn13, { title: options.title });
   return book ? itemFromEnrichedBook(book) : null;
 }
 

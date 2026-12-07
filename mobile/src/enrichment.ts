@@ -1,7 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { amazonCoverUrl, amazonProductUrl } from './adapters/amazon';
 import { candidatesFromUrls, mergeCoverCandidates } from './adapters/covers';
+import { searchShops } from './adapters/shopSearch';
 import type { CoverCandidate } from './adapters/types';
+import {
+  imageMatchScore,
+  isPlaceholderCoverUrl,
+  isUsableCoverImageUrl,
+} from './coverFilters';
 import {
   lookupGoodreadsByIsbn,
   lookupOpenLibraryByIsbn,
@@ -24,6 +30,12 @@ export interface EnrichedBook {
   isbn10?: string;
   language?: string;
   sources?: { name: string; url: string }[];
+  /**
+   * A provider matched by ISBN/title only to supply cover art. Its title and
+   * other fields must never be used as metadata; a fuzzy title match is not
+   * trustworthy enough for the item record.
+   */
+  coverOnly?: boolean;
 }
 
 interface SearchResult {
@@ -44,6 +56,12 @@ const RPG_SHOPS = [
   'devir.es',
   'grupoquorum.com',
   'vaporvell.cat',
+  // These shops publish a clean front image and are checked directly too;
+  // they are listed here so a general web result also gets the higher rank.
+  'kartele33.es',
+  'philibertnet.com',
+  'atlanticajuegos.com',
+  'jokercomics.es',
   'libreriaproteo.com',
   'todocoleccion.net',
   'just4fun.ca',
@@ -208,6 +226,8 @@ interface ExtractedPage {
   title: string;
   description: string;
   image?: string;
+  /** Every plausible product image on the page, primary first. */
+  images?: string[];
   price: string;
   brand: string;
   publisher: string;
@@ -264,45 +284,61 @@ function extractPage(
     (typeof product.description === 'string' ? product.description : '') ??
     fallbackSnippet;
 
-  const imageCandidates: string[] = [];
+  // The social/structured image is normally the product; the <img> tags also
+  // include sidebars, recommendations and footers. Keep the metadata image
+  // first and only fall back to a body image that names this ISBN or title.
+  const primaryCandidates: string[] = [];
   const ogImage = meta(html, 'og:image');
-  if (ogImage) imageCandidates.push(ogImage);
+  if (ogImage) primaryCandidates.push(ogImage);
 
   const ldImage = product.image;
-  if (typeof ldImage === 'string') imageCandidates.push(ldImage);
+  if (typeof ldImage === 'string') primaryCandidates.push(ldImage);
   if (Array.isArray(ldImage)) {
     for (const entry of ldImage) {
-      if (typeof entry === 'string') imageCandidates.push(entry);
+      if (typeof entry === 'string') primaryCandidates.push(entry);
       else if (entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>).url === 'string') {
-        imageCandidates.push((entry as Record<string, unknown>).url as string);
+        primaryCandidates.push((entry as Record<string, unknown>).url as string);
       }
     }
   }
 
+  const imageCandidates: string[] = [];
   const imgPattern = /<img[^>]+(?:src|data-src|data-image)=["']([^"']+)["']/gi;
   let imgMatch: RegExpExecArray | null;
   while ((imgMatch = imgPattern.exec(html))) imageCandidates.push(decodeEntities(imgMatch[1]));
 
+  const absolute = (src: string): string | null => {
+    try {
+      return new URL(src, pageUrl).toString();
+    } catch {
+      return null;
+    }
+  };
+  const resolvedPrimary = primaryCandidates
+    .map(absolute)
+    .filter((src): src is string => typeof src === 'string' && isUsableCoverImageUrl(src));
+  const primaryImage = resolvedPrimary[0];
   const images = Array.from(
     new Set(
-      imageCandidates
-        .map((src) => {
-          try {
-            return new URL(src, pageUrl).toString();
-          } catch {
-            return null;
-          }
-        })
-        .filter((src): src is string => Boolean(src))
-        .filter(
-          (src) =>
-            !/(fachada|logo|banner|sprite|icon|placeholder|pixel_gris|flyout|spinner|loading|transparent|blank|no[-_]?image|no[-_]?cover|no[-_]?picture|1x1|piv|fallback|widget|cta|yourprime|baby-products|1500x150|warning[_ -]?bar|veleta|eltercerpiso|evento-|marcadas|nophoto|goodreads_wide|assets\/facebook)/i.test(
-              src,
-            ),
-        )
-        .filter((src) => /\.(jpe?g|jfif|png|webp|gif)(\?|$)/i.test(src)),
+      [...primaryCandidates, ...imageCandidates]
+        .map(absolute)
+        .filter((src): src is string => typeof src === 'string' && isUsableCoverImageUrl(src)),
     ),
   );
+
+  const pageTitle = decodeEntities(title) || fallbackTitle;
+  let image: string | undefined = primaryImage;
+  if (!image) {
+    const matching = images
+      .map((src) => ({
+        src,
+        match: imageMatchScore(src, { isbn: expectedIsbn, title: pageTitle }),
+      }))
+      .filter((entry) => entry.match > 0)
+      .sort((a, b) => b.match - a.match);
+    image = matching[0]?.src;
+  }
+  if (!image && images.length === 1) image = images[0];
 
   let hostname = '';
   try {
@@ -327,9 +363,9 @@ function extractPage(
   // Libreria Proteo's social image is the shop facade and its fallbacks are
   // an IE upgrade banner and a decorative weather vane. Only the ISBN-named
   // cover under /portadas/ is a real product image.
-  const image = isLibreriaProteo
-    ? images.find(isExpectedLibreriaCover)
-    : images.find((src) => /rainpos|product|cover|item|large|full/i.test(src)) ?? images[0];
+  if (isLibreriaProteo) {
+    image = images.find(isExpectedLibreriaCover);
+  }
 
   const price =
     (typeof offers.price === 'number' || typeof offers.price === 'string'
@@ -348,6 +384,7 @@ function extractPage(
     title: decodeEntities(title),
     description: stripTags(description),
     image,
+    images: images.slice(0, 8),
     price,
     brand: typeof brand === 'string' ? brand : '',
     publisher: typeof publisher === 'string' ? publisher : '',
@@ -399,16 +436,14 @@ const WATERMARK_HINT = /(marcadas|watermark|watermarked|wm_)/i;
 
 /**
  * CEGAL's `marcadas` images are not watermarked covers: for books without
- * artwork they are a gray TODOSTUSLIBROS.COM placeholder. The other patterns
- * are site "no photo" assets. A placeholder must never enter the candidate
- * list, because the silhouette scorer rates a flat gray rectangle as a good
- * cover.
+ * artwork they are a gray TODOSTUSLIBROS.COM placeholder. The shared filter
+ * also catches "imagen no disponible" cards, magazine "defecto" images,
+ * Goodreads social cards and hot-link logos. A placeholder must never enter
+ * the candidate list, because the silhouette scorer rates a flat gray
+ * rectangle as a good cover.
  */
-const PLACEHOLDER_COVER =
-  /(?:static\.cegal\.es\/imagenes\/marcadas\/|todostuslibros\.com\/img\/|marcadas|nophoto|no[-_]?cover|no[-_]?image|pixel_gris|blank_box|goodreads_wide|assets\/facebook)/i;
-
 function isPlaceholderCover(url?: string): boolean {
-  return Boolean(url && PLACEHOLDER_COVER.test(url));
+  return isPlaceholderCoverUrl(url);
 }
 
 function isWatermarkedCover(url?: string): boolean {
@@ -440,19 +475,52 @@ async function lookupAmazonCover(isbn13: string): Promise<CoverCandidate | undef
   };
 }
 
+const COVER_FIRST_SHOPS = [
+  'kartele33.es',
+  'quinto-elemento.es',
+  'atlanticajuegos.com',
+  'nosolorol.com',
+  'philibertnet.com',
+  'jokercomics.es',
+];
+
 function coverSourcePrior(name: string, url?: string): number {
-  return (sourceRank(name) - 1) * 3 - (isWatermarkedCover(url) ? 12 : 0);
+  const shopBonus = COVER_FIRST_SHOPS.some((shop) => name.endsWith(shop)) ? 4 : 0;
+  return (sourceRank(name) - 1) * 3 + shopBonus - (isWatermarkedCover(url) ? 12 : 0);
 }
 
 function pageCoverCandidates(
   page: ExtractedPage,
   sourceName: string,
+  isbn13?: string,
+  title?: string,
 ): CoverCandidate[] {
-  // One cover per page. Book galleries also contain footers, logos and back
-  // covers; the useful comparison is between providers, not every image.
-  if (isPlaceholderCover(page.image)) return [];
-  return candidatesFromUrls([page.image], sourceName, (url) =>
-    coverSourcePrior(sourceName, url),
+  // One cover per page: the gallery also contains back covers, interiors and
+  // recommendations, and comparing providers is more useful than comparing
+  // every thumbnail on one page.
+  if (page.image && !isPlaceholderCover(page.image)) {
+    return candidatesFromUrls([page.image], sourceName, (url) =>
+      coverSourcePrior(sourceName, url) + 2,
+    );
+  }
+
+  const matching = (page.images ?? [])
+    .filter((url) => !isPlaceholderCover(url))
+    .map((url) => ({
+      url,
+      match: imageMatchScore(url, { isbn: isbn13, title }),
+    }))
+    .filter((entry) => entry.match > 0)
+    .sort((a, b) => b.match - a.match);
+
+  // A single unverifiable image is usually the only product image on a small
+  // retailer page; several unverifiable images are sidebars and galleries.
+  const fallback =
+    matching[0]?.url ??
+    ((page.images?.length ?? 0) === 1 ? page.images?.[0] : undefined);
+  if (!fallback) return [];
+  return candidatesFromUrls([fallback], sourceName, (url) =>
+    coverSourcePrior(sourceName, url) + 2,
   );
 }
 
@@ -528,34 +596,42 @@ function fromLookup(book: BookLookup, isbn13: string): EnrichedBook {
 
 function mergeCandidates(candidates: EnrichedBook[], isbn13: string): EnrichedBook {
   const ranked = [...candidates].sort((a, b) => bookScore(b) - bookScore(a));
+  // Cover-only providers (the direct shop search) may match a fuzzy title to
+  // find art; that match must never become the item's title, creators or any
+  // other metadata. Only the cover pool sees those candidates.
+  const metadata = ranked.filter((candidate) => !candidate.coverOnly);
   const primary =
-    ranked.find(
+    metadata.find(
       (candidate) =>
         candidate.title && candidate.coverUrl && !isWatermarkedCover(candidate.coverUrl),
-    ) ?? ranked[0];
+    ) ??
+    metadata[0] ??
+    ranked[0];
+  const rankedCovers = mergeCoverCandidates(
+    ...ranked.map((candidate) =>
+      (candidate.coverCandidates ?? []).filter((entry) => !isWatermarkedCover(entry.url)),
+    ),
+  )
+    .filter((entry) => !isWatermarkedCover(entry.url))
+    .sort((a, b) => (b.prior ?? 0) - (a.prior ?? 0));
   const cover =
-    ranked.find(
-      (candidate) =>
-        candidate.coverUrl &&
-        !isWatermarkedCover(candidate.coverUrl) &&
-        sourceRank(candidate.sourceName) >= 2,
-    )?.coverUrl ??
+    rankedCovers[0]?.url ??
     ranked.find(
       (candidate) => candidate.coverUrl && !isWatermarkedCover(candidate.coverUrl),
     )?.coverUrl;
-  const creators = ranked.find((candidate) => candidate.creators)?.creators ?? '';
+  const creators = metadata.find((candidate) => candidate.creators)?.creators ?? '';
   const description =
-    ranked
+    metadata
       .map((candidate) => candidate.description)
       .filter(qualityDescription)
       .sort((a, b) => b.length - a.length)[0] ?? '';
   const publisher =
-    ranked.find((candidate) => candidate.publisher)?.publisher ??
+    metadata.find((candidate) => candidate.publisher)?.publisher ??
     publisherFromIsbn(isbn13);
-  const publishDate = ranked.find((candidate) => candidate.publishDate)?.publishDate ?? '';
-  const price = ranked.find((candidate) => candidate.price)?.price ?? '';
-  const language = ranked.find((candidate) => candidate.language)?.language ?? '';
-  const sources = ranked
+  const publishDate = metadata.find((candidate) => candidate.publishDate)?.publishDate ?? '';
+  const price = metadata.find((candidate) => candidate.price)?.price ?? '';
+  const language = metadata.find((candidate) => candidate.language)?.language ?? '';
+  const sources = metadata
     .map((candidate) => ({ name: candidate.sourceName, url: candidate.sourceUrl }))
     .filter(
       (source, index, array) =>
@@ -580,8 +656,9 @@ function mergeCandidates(candidates: EnrichedBook[], isbn13: string): EnrichedBo
     });
   }
 
+  const hasMetadata = metadata.length > 0;
   return {
-    title: cleanTitle(primary.title) || primary.title,
+    title: hasMetadata ? cleanTitle(primary.title) || primary.title : '',
     creators,
     publisher,
     publishDate,
@@ -589,8 +666,8 @@ function mergeCandidates(candidates: EnrichedBook[], isbn13: string): EnrichedBo
     price,
     coverUrl: cover,
     coverCandidates,
-    sourceUrl: primary.sourceUrl,
-    sourceName: primary.sourceName,
+    sourceUrl: hasMetadata ? primary.sourceUrl : '',
+    sourceName: hasMetadata ? primary.sourceName : '',
     isbn13,
     isbn10: isbn10From13(isbn13),
     language,
@@ -640,7 +717,7 @@ async function lookupSpanishIsbn(isbn13: string): Promise<EnrichedBook | null> {
     description: page.description,
     price: page.price,
     coverUrl,
-    coverCandidates: pageCoverCandidates(page, 'todostuslibros.com'),
+    coverCandidates: pageCoverCandidates(page, 'todostuslibros.com', isbn13, page.title),
     sourceUrl: url,
     sourceName: 'todostuslibros.com',
     isbn13,
@@ -650,7 +727,7 @@ async function lookupSpanishIsbn(isbn13: string): Promise<EnrichedBook | null> {
   };
 }
 
-const CACHE_PREFIX = 'libib.enrichment.v6.';
+const CACHE_PREFIX = 'libib.enrichment.v7.';
 const GOOD_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const INCOMPLETE_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -677,6 +754,68 @@ async function writeCache(isbn13: string, book: EnrichedBook): Promise<void> {
   } catch {
     // Cache is best-effort.
   }
+}
+
+/**
+ * A cover picker is an explicit fresh request: an old incomplete lookup must
+ * not hide a cover that providers have learned since. Only the enrichment
+ * cache is cleared; nothing else is touched.
+ */
+export async function clearEnrichmentCache(isbn13: string): Promise<void> {
+  try {
+    await AsyncStorage.removeItem(`${CACHE_PREFIX}${isbn13}`);
+  } catch {
+    // Cache is best-effort.
+  }
+}
+
+/**
+ * Looks on the shops whose search pages expose a full-size product image.
+ * These results carry no metadata (the search card has only a title), so they
+ * contribute cover candidates, not the primary book record.
+ */
+async function lookupShopCovers(
+  isbn13: string,
+  title?: string,
+): Promise<EnrichedBook[]> {
+  const hits = await searchShops(isbn13, title);
+  return hits
+    .filter((hit) => !isPlaceholderCover(hit.image))
+    .map((hit) => ({
+      // The shop title is only a matching hint. Using it as the item title
+      // would let a fuzzy match leak into metadata; the cover itself is shown
+      // to the user, who can accept or reject it.
+      title: '',
+      creators: '',
+      publisher: '',
+      publishDate: '',
+      description: '',
+      price: '',
+      coverUrl: hit.image,
+      coverCandidates: candidatesFromUrls([hit.image], hit.host, (url) =>
+        coverSourcePrior(hit.host, url) + 2,
+      ),
+      sourceUrl: hit.url,
+      sourceName: hit.host,
+      isbn13,
+      isbn10: isbn10From13(isbn13),
+      coverOnly: true,
+    }));
+}
+
+/**
+ * Cover-only fallback for a barcode that is not an ISBN (some Spanish RPG
+ * products carry a publisher EAN). The shop search can still match it by its
+ * digits or by the item's known shelf title.
+ */
+export async function resolveShopCoverCandidates(
+  query: string,
+  title?: string,
+): Promise<CoverCandidate[]> {
+  const books = await lookupShopCovers(query, title);
+  return mergeCoverCandidates(...books.map((book) => book.coverCandidates)).filter(
+    (candidate) => !isWatermarkedCover(candidate.url),
+  );
 }
 
 async function searchWebCandidates(isbn13: string): Promise<EnrichedBook[]> {
@@ -710,7 +849,7 @@ async function searchWebCandidates(isbn13: string): Promise<EnrichedBook[]> {
       description: page.description || result.snippet,
       price: page.price,
       coverUrl: isPlaceholderCover(page.image) ? undefined : page.image,
-      coverCandidates: pageCoverCandidates(page, result.host),
+      coverCandidates: pageCoverCandidates(page, result.host, isbn13, page.title || result.title),
       sourceUrl: result.url,
       sourceName: result.host,
       isbn13,
@@ -719,13 +858,17 @@ async function searchWebCandidates(isbn13: string): Promise<EnrichedBook[]> {
     }));
 }
 
-export async function resolveExternalBook(isbn13: string): Promise<EnrichedBook | null> {
+export async function resolveExternalBook(
+  isbn13: string,
+  options: { title?: string } = {},
+): Promise<EnrichedBook | null> {
   const cached = await readCache(isbn13);
   if (cached) return cached;
 
-  const [direct, lookup] = await Promise.allSettled([
+  const [direct, lookup, shops] = await Promise.allSettled([
     lookupSpanishIsbn(isbn13),
     lookupOpenLibraryByIsbn(isbn13),
+    lookupShopCovers(isbn13, options.title),
   ]);
 
   const candidates: EnrichedBook[] = [];
@@ -733,6 +876,8 @@ export async function resolveExternalBook(isbn13: string): Promise<EnrichedBook 
   if (lookup.status === 'fulfilled' && lookup.value) {
     candidates.push(fromLookup(lookup.value, isbn13));
   }
+  const isbnShopCandidates = shops.status === 'fulfilled' ? shops.value : [];
+  candidates.push(...isbnShopCandidates);
 
   let merged = candidates.length > 0 ? mergeCandidates(candidates, isbn13) : null;
 
@@ -743,6 +888,18 @@ export async function resolveExternalBook(isbn13: string): Promise<EnrichedBook 
     const goodreads = await lookupGoodreadsByIsbn(isbn13);
     if (goodreads) candidates.push(fromLookup(goodreads, isbn13));
     if (candidates.length > 0) merged = mergeCandidates(candidates, isbn13);
+  }
+
+  // A barcode-only scan has no title while the parallel shop search runs, so
+  // shops that match by title (Nosolorol) only become reachable now, and an
+  // item found by one shop can reveal a better image at another shop. Skip
+  // the second pass when the caller already supplied a title.
+  if (!options.title && isbnShopCandidates.length <= 1 && merged?.title) {
+    const titleShopCandidates = await lookupShopCovers(isbn13, merged.title);
+    if (titleShopCandidates.length) {
+      candidates.push(...titleShopCandidates);
+      merged = mergeCandidates(candidates, isbn13);
+    }
   }
 
   if (!isGoodEnough(merged)) {
@@ -762,6 +919,14 @@ export async function resolveExternalBook(isbn13: string): Promise<EnrichedBook 
   }
 
   if (!merged) return null;
-  await writeCache(isbn13, merged);
+  // A known title from the shelf is safe to use when every provider was
+  // cover-only; it is not a fuzzy shop title, and it lets the cover chooser
+  // keep the shop candidates for an existing item.
+  if (!merged.title && options.title) merged.title = options.title;
+  // Do not cache a cover-only answer: a later barcode scan deserves a fresh
+  // metadata lookup instead of inheriting the shelf title from this request.
+  if (merged.sourceName || merged.creators || merged.publisher || merged.description) {
+    await writeCache(isbn13, merged);
+  }
   return merged;
 }

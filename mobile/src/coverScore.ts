@@ -160,10 +160,12 @@ async function materializeCover(
   analysis: CoverAnalysis,
   name = `libib-cover-${Date.now()}.jpg`,
   hasAlpha = false,
+  cropOverride?: CoverCrop,
 ): Promise<CoverFile | undefined> {
   const format = hasAlpha ? SaveFormat.PNG : SaveFormat.JPEG;
   const type = hasAlpha ? 'image/png' : 'image/jpeg';
   const fileName = coverFileName(name, hasAlpha);
+  const crop = cropOverride ?? analysis.crop;
   try {
     const loaded = await ImageManipulator.manipulate(uri, {
       maxWidth: 1600,
@@ -171,9 +173,9 @@ async function materializeCover(
     }).renderAsync();
 
     let rendered;
-    if (analysis.crop) {
+    if (crop) {
       const context = ImageManipulator.manipulate(loaded);
-      context.crop(normalizedToPixels(analysis.crop, loaded.width, loaded.height));
+      context.crop(normalizedToPixels(crop, loaded.width, loaded.height));
       rendered = await context.renderAsync();
     } else {
       rendered = loaded;
@@ -188,12 +190,12 @@ async function materializeCover(
   } catch {
     // Fall back to cropping the original file when the native ref cannot be
     // reused by a second context.
-    if (!analysis.crop) return undefined;
+    if (!crop) return undefined;
     try {
       const size = await imageSize(uri);
       if (!size) return undefined;
       const context = ImageManipulator.manipulate(uri);
-      context.crop(normalizedToPixels(analysis.crop, size.width, size.height));
+      context.crop(normalizedToPixels(crop, size.width, size.height));
       const rendered = await context.renderAsync();
       const saved = await rendered.saveAsync({ format, compress: 0.92 });
       return {
@@ -207,6 +209,41 @@ async function materializeCover(
   }
 }
 
+/**
+ * Applies a user-drawn crop to the original image. The result is a local file
+ * ready to upload, with the same naming/alpha rules as the automatic crop.
+ */
+export async function cropCover(
+  uri: string,
+  crop: CoverCrop,
+  options: { name?: string; hasAlpha?: boolean } = {},
+): Promise<CoverFile | undefined> {
+  return materializeCover(
+    uri,
+    {
+      // Only the crop is consulted; the placeholder analysis keeps the helper
+      // signature honest without inventing measurements for the manual box.
+      score: 0,
+      fullBleed: false,
+      flat: false,
+      transparent: false,
+      width: 0,
+      height: 0,
+      background: [0, 0, 0],
+      bbox: { x: 0, y: 0, width: 1, height: 1 },
+      crop,
+      fill: 1,
+      straight: 1,
+      cornerMin: 1,
+      aspect: 1,
+      margins: { left: 0, right: 0, top: 0, bottom: 0 },
+    },
+    options.name ?? `libib-cover-${Date.now()}.jpg`,
+    options.hasAlpha ?? false,
+    crop,
+  );
+}
+
 export interface CoverCandidateReview {
   url: string;
   source: string;
@@ -217,12 +254,18 @@ export interface CoverCandidateReview {
   cover?: CoverFile;
   /** The local crop when available, otherwise the provider's original. */
   previewUrl: string;
+  /** The downloaded original, used as the source of a manual crop. */
+  sourceUri?: string;
+  hasAlpha?: boolean;
   current: boolean;
 }
 
 export interface LocalCoverReview {
   cover: CoverFile;
   previewUrl: string;
+  /** The picked/captured original, used as the source of a manual crop. */
+  sourceUri: string;
+  hasAlpha: boolean;
   analysis: CoverAnalysis;
   score: number;
 }
@@ -264,6 +307,8 @@ export async function reviewCoverCandidates(
           analysis: scored.analysis,
           cover,
           previewUrl: cover?.uri ?? candidate.url,
+          sourceUri: scored.file.uri,
+          hasAlpha: scored.hasAlpha,
           current: candidate.url === options.defaultUrl,
         };
         options.onReview?.(review);
@@ -305,6 +350,8 @@ export async function prepareLocalCover(
   return {
     cover,
     previewUrl: cover.uri,
+    sourceUri: uri,
+    hasAlpha,
     analysis,
     score: analysis.score,
   };
@@ -328,7 +375,9 @@ export function chooseCoverFromReviews(
   const bestIsJunk = isJunkCover(best.analysis);
   const currentIsJunk = Boolean(current && isJunkCover(current.analysis));
   if (best.score < 55) {
-    if (bestIsJunk && (currentIsJunk || best.url === options.defaultUrl)) {
+    // No usable current cover either: do not fall back to a banner, an ad or
+    // a site placeholder just because it is the only image a provider had.
+    if (bestIsJunk && (!current || currentIsJunk || best.url === options.defaultUrl)) {
       return {
         url: '',
         score: best.score,

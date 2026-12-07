@@ -19,6 +19,10 @@ const RPG_SHOPS = [
   'devir.es',
   'grupoquorum.com',
   'vaporvell.cat',
+  'kartele33.es',
+  'philibertnet.com',
+  'atlanticajuegos.com',
+  'jokercomics.es',
   'libreriaproteo.com',
   'todocoleccion.net',
   'just4fun.ca',
@@ -225,11 +229,24 @@ function sourceRank(name) {
 
 const WATERMARK_HINT = /(marcadas|watermark|watermarked|wm_)/i;
 const PLACEHOLDER_HINT =
-  /(?:static\.cegal\.es\/imagenes\/marcadas\/|todostuslibros\.com\/img\/|marcadas|nophoto|no[-_]?cover|no[-_]?image|pixel_gris|blank_box|goodreads_wide|assets\/facebook)/i;
-const isPlaceholderCover = (url) => Boolean(url && PLACEHOLDER_HINT.test(url));
+  /(?:static\.cegal\.es\/imagenes\/marcadas\/|todostuslibros\.com\/img\/|marcadas|nophoto|no[-_ ]?cover|no[-_ ]?image|no[-_ ]?photo|pixel_gris|blank_box|goodreads_wide|gr-assets\.com\/assets\/(?:facebook|nophoto)\/|assets\/facebook|defecto\d|sin[-_ ]?imagen|imagen[-_ ]?no[-_ ]?disponible|portada[-_ ]?no[-_ ]?disponible|es[-_]default|image_loading|placeholder|spacer|1x1|ie8-panel|warning[_ -]?bar|veleta|evento-|fachada|flyout|spinner|yourprime|baby-products|1500x150|eltercerpiso|\/img\/l\/|\/img\/ets_|\/themes\/|\/modules\/(?:payment|blockreassurance|nsr_|nosolorol_app|ps_|ambjolisearch|prestashop|themeconfigurator|productcomments|ps_searchbar))/i;
+const BAD_COVER_HOST =
+  /(?:^|\.)(?:pictures\.abebooks\.com|assets\.prod\.abebookscdn\.com|cdn\.agapea\.com)$/i;
+const isPlaceholderCover = (url) => {
+  if (!url) return false;
+  if (PLACEHOLDER_HINT.test(url)) return true;
+  try {
+    return BAD_COVER_HOST.test(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+};
 const isWatermarkedCover = (url) =>
   Boolean(url && (WATERMARK_HINT.test(url) || isPlaceholderCover(url)));
-const coverSourcePrior = (name, url) => (sourceRank(name) - 1) * 3 - (isWatermarkedCover(url) ? 12 : 0);
+const coverSourcePrior = (name, url) => {
+  const shopBonus = COVER_FIRST_SHOPS.some((shop) => name.endsWith(shop)) ? 4 : 0;
+  return (sourceRank(name) - 1) * 3 + shopBonus - (isWatermarkedCover(url) ? 12 : 0);
+};
 
 function isbn10From13(isbn13) {
   if (!isbn13.startsWith('978')) return undefined;
@@ -530,6 +547,178 @@ function mergeCandidates(candidates, isbn13) {
   };
 }
 
+const SHOP_AJAX = [
+  {
+    host: 'kartele33.es',
+    url: (q) => `https://www.kartele33.es/buscar?controller=search&s=${encodeURIComponent(q)}&ajax=1`,
+  },
+  {
+    host: 'quinto-elemento.es',
+    url: (q) => `https://quinto-elemento.es/es/busqueda?s=${encodeURIComponent(q)}&ajax=1`,
+  },
+  {
+    host: 'atlanticajuegos.com',
+    url: (q) => `https://www.atlanticajuegos.com/es/busqueda?s=${encodeURIComponent(q)}&ajax=1`,
+  },
+  {
+    host: 'nosolorol.com',
+    url: (q) => `https://www.nosolorol.com/buscar?controller=search&s=${encodeURIComponent(q)}&ajax=1`,
+  },
+];
+
+const COVER_FIRST_SHOPS = [
+  'kartele33.es',
+  'quinto-elemento.es',
+  'atlanticajuegos.com',
+  'nosolorol.com',
+  'philibertnet.com',
+  'jokercomics.es',
+];
+
+const TITLE_STOPWORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'from',
+  'edition',
+  'edicion',
+  'roleplaying',
+  'game',
+  'rpg',
+  'book',
+  'libro',
+  'del',
+  'las',
+  'los',
+  'una',
+  'por',
+  'que',
+  'con',
+]);
+
+function titleWords(value) {
+  return new Set(
+    (value ?? '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .split(' ')
+      .filter((word) => word.length >= 3 && !TITLE_STOPWORDS.has(word)),
+  );
+}
+
+function shopTitleMatch(expected, actual) {
+  if (!expected || !actual) return false;
+  const left = titleWords(expected);
+  const right = titleWords(actual);
+  let shared = 0;
+  let longest = 0;
+  for (const word of left) {
+    if (!right.has(word)) continue;
+    shared += 1;
+    longest = Math.max(longest, word.length);
+  }
+  return shared >= 2 || (shared === 1 && longest >= 5);
+}
+
+function productImage(product) {
+  return (
+    product?.cover?.large?.url ??
+    product?.cover?.bySize?.product_main_2x?.url ??
+    product?.cover?.bySize?.product_main?.url ??
+    product?.cover?.bySize?.large_default?.url ??
+    product?.cover?.bySize?.default_xl?.url ??
+    product?.cover?.bySize?.medium_default?.url ??
+    product?.cover?.bySize?.home_default?.url
+  );
+}
+
+async function lookupShopCovers(isbn13, title) {
+  const found = [];
+  await Promise.all(
+    SHOP_AJAX.map(async (shop) => {
+      const payload = await fetchText(shop.url(isbn13), 8000);
+      if (!payload) return;
+      let parsed;
+      try {
+        parsed = JSON.parse(payload);
+      } catch {
+        return;
+      }
+      for (const product of parsed.products ?? []) {
+        const image = productImage(product);
+        if (!image || isPlaceholderCover(image)) continue;
+        const reference = String(product.reference ?? '');
+        const name = String(product.name ?? '');
+        if (
+          !reference.includes(isbn13) &&
+          !(title && shopTitleMatch(title, name)) &&
+          !(title && name.toLowerCase().includes(title.toLowerCase()))
+        ) {
+          continue;
+        }
+        found.push({
+          title: name,
+          creators: '',
+          publisher: '',
+          publishDate: '',
+          description: '',
+          price: '',
+          coverUrl: image,
+          coverCandidates: [
+            { url: image, source: shop.host, position: 0, prior: coverSourcePrior(shop.host, image) },
+          ],
+          sourceUrl: product.canonical_url ?? product.url ?? shop.url(isbn13),
+          sourceName: shop.host,
+          isbn13,
+        });
+      }
+    }),
+  );
+
+  // Philibert has no JSON endpoint; its search page exposes the first product
+  // image per card. Only take the main image, never the hover/interior ones.
+  const philibert = await fetchText(
+    `https://www.philibertnet.com/en/search?search_query=${encodeURIComponent(isbn13)}`,
+    8000,
+  );
+  if (philibert) {
+    const seen = new Set();
+    for (const match of philibert.matchAll(
+      /<img[^>]+class=["'][^"']*product-card__thumb[^"']*["'][^>]+src=["']([^"']+)["']/gi,
+    )) {
+      const image = match[1];
+      if (!image.includes(isbn13) || seen.has(image)) continue;
+      seen.add(image);
+      found.push({
+        title: '',
+        creators: '',
+        publisher: '',
+        publishDate: '',
+        description: '',
+        price: '',
+        coverUrl: image,
+        coverCandidates: [
+          {
+            url: image,
+            source: 'philibertnet.com',
+            position: 0,
+            prior: coverSourcePrior('philibertnet.com', image),
+          },
+        ],
+        sourceUrl: 'https://www.philibertnet.com/en/search',
+        sourceName: 'philibertnet.com',
+        isbn13,
+      });
+      break;
+    }
+  }
+
+  return found;
+}
+
 const JUNK_HINT = /(logo|icon|sprite|placeholder|pixel_gris|banner|favicon|blank_box)/i;
 const THUMB_HINT = /(thumb|small|200x150|346x346|_ss|_sl)/i;
 const LARGE_HINT = /(large|grande|full|1200|1000|800)/i;
@@ -591,6 +780,16 @@ async function probe(isbn13) {
     );
     if (goodreads) candidates.push(goodreads);
     if (candidates.length) mergedDirect = mergeCandidates(candidates, isbn13);
+  }
+
+  const shopCovers = await lookupShopCovers(isbn13, mergedDirect?.title);
+  if (shopCovers.length) {
+    console.log('direct shop covers:');
+    for (const shop of shopCovers) {
+      console.log(`  ${shop.sourceName} -> ${shop.coverUrl}`);
+    }
+    candidates.push(...shopCovers);
+    mergedDirect = mergeCandidates(candidates, isbn13);
   }
 
   if (!isGood(mergedDirect)) {

@@ -50,9 +50,13 @@ import type { AdapterSettings, CoverCandidate } from './src/adapters/types';
 import { AdapterSettingsModal } from './src/AdapterSettings';
 import {
   chooseCoverFromReviews,
+  cropCover,
   reviewCoverCandidates,
+  type CoverAnalysis,
   type CoverCandidateReview,
+  type CoverCrop,
 } from './src/coverScore';
+import { CoverCropEditor } from './src/shelves/CoverCropEditor';
 import { CollectionScreen } from './src/CollectionScreen';
 import { BackButton } from './src/BackButton';
 import { boxKeysFor, boxSizeFromItem, rememberBoxSize } from './src/boxSizes';
@@ -1047,6 +1051,20 @@ function ReviewScreen({
   const [joinId, setJoinId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [cropEditor, setCropEditor] = useState<{
+    uri: string;
+    name: string;
+    hasAlpha: boolean;
+    initialCrop?: CoverCrop;
+  } | null>(null);
+  const [cropping, setCropping] = useState(false);
+  const [manualCover, setManualCover] = useState<{
+    cover: CoverFile;
+    analysis: CoverAnalysis;
+    sourceUri: string;
+    name: string;
+    hasAlpha: boolean;
+  } | null>(null);
   const coverTouched = useRef(false);
   const coverRequest = useRef({
     candidates: initialDraft.coverCandidates,
@@ -1115,7 +1133,7 @@ function ReviewScreen({
   const update = (key: keyof ReviewDraft, value: string) =>
     setDraft((current) => ({ ...current, [key]: value }));
 
-  const coverUri = localCover?.uri ?? draft.coverUrl;
+  const coverUri = manualCover?.cover.uri ?? localCover?.uri ?? draft.coverUrl;
   const isGame = draft.itemType === 'boardgame';
   const showCoverChoices =
     coverReviews.length > 1 ||
@@ -1123,12 +1141,101 @@ function ReviewScreen({
 
   const chooseReview = (review: CoverCandidateReview) => {
     coverTouched.current = true;
+    setManualCover(null);
     setCoverChoiceUrl(review.url);
     if (review.cover) {
       setLocalCover(review.cover);
     } else {
       setLocalCover(null);
       setDraft((current) => ({ ...current, coverUrl: review.url }));
+    }
+  };
+
+  const openCropEditor = () => {
+    setError(null);
+    if (manualCover) {
+      setCropEditor({
+        uri: manualCover.sourceUri,
+        name: manualCover.name,
+        hasAlpha: manualCover.hasAlpha,
+        initialCrop: manualCover.analysis.crop,
+      });
+      return;
+    }
+    const review = coverReviews.find((entry) => entry.url === coverChoiceUrl);
+    if (review?.sourceUri) {
+      setCropEditor({
+        uri: review.sourceUri,
+        name: review.cover?.name ?? `libib-cover-${Date.now()}.jpg`,
+        hasAlpha: review.hasAlpha ?? false,
+        initialCrop: review.analysis.crop,
+      });
+      return;
+    }
+    if (localCover) {
+      setCropEditor({
+        uri: localCover.uri,
+        name: localCover.name,
+        hasAlpha: localCover.type === 'image/png',
+      });
+      return;
+    }
+    if (draft.coverUrl) {
+      setCropEditor({
+        uri: draft.coverUrl,
+        name: `libib-cover-${Date.now()}.jpg`,
+        hasAlpha: false,
+      });
+      return;
+    }
+    setError('Choose a cover before cropping it.');
+  };
+
+  const applyCrop = async (crop: CoverCrop, aspect: number) => {
+    if (!cropEditor || cropping) return;
+    setCropping(true);
+    setError(null);
+    try {
+      const cropped = await cropCover(cropEditor.uri, crop, {
+        name: cropEditor.name,
+        hasAlpha: cropEditor.hasAlpha,
+      });
+      if (!cropped) {
+        setError('That crop could not be applied. Try a different image.');
+        return;
+      }
+      const base =
+        manualCover?.analysis ??
+        coverReviews.find((entry) => entry.url === coverChoiceUrl)?.analysis;
+      const analysis: CoverAnalysis = base
+        ? { ...base, crop, aspect }
+        : {
+            score: 0,
+            fullBleed: false,
+            flat: false,
+            transparent: false,
+            width: 0,
+            height: 0,
+            background: [0, 0, 0],
+            bbox: { x: 0, y: 0, width: 1, height: 1 },
+            crop,
+            fill: 1,
+            straight: 1,
+            cornerMin: 1,
+            aspect,
+            margins: { left: 0, right: 0, top: 0, bottom: 0 },
+          };
+      coverTouched.current = true;
+      setManualCover({
+        cover: cropped,
+        analysis,
+        sourceUri: cropEditor.uri,
+        name: cropEditor.name,
+        hasAlpha: cropEditor.hasAlpha,
+      });
+      setCropEditor(null);
+    } finally {
+      setCropping(false);
     }
   };
 
@@ -1147,6 +1254,7 @@ function ReviewScreen({
         const asset = result.assets[0];
         coverTouched.current = true;
         setCoverChoiceUrl(undefined);
+        setManualCover(null);
         setLocalCover({
           uri: asset.uri,
           name: 'cover.jpg',
@@ -1202,7 +1310,7 @@ function ReviewScreen({
         setJoinId(createdJoin);
       }
 
-      let cover = localCover;
+      let cover = manualCover?.cover ?? localCover;
       if (!cover && draft.coverUrl) {
         cover = await downloadCover(draft.coverUrl);
       }
@@ -1302,11 +1410,22 @@ function ReviewScreen({
             </View>
           ) : null}
 
-          <PrimaryButton
-            label="Take cover photo"
-            variant="ghost"
-            onPress={() => void takePhoto()}
-          />
+          <View style={styles.reviewCoverActions}>
+            {coverUri ? (
+              <PrimaryButton
+                label="Crop cover"
+                variant="ghost"
+                onPress={openCropEditor}
+                style={{ flex: 1 }}
+              />
+            ) : null}
+            <PrimaryButton
+              label="Take cover photo"
+              variant="ghost"
+              onPress={() => void takePhoto()}
+              style={{ flex: 1 }}
+            />
+          </View>
         </View>
 
         <Text style={styles.reviewSource}>
@@ -1476,6 +1595,16 @@ function ReviewScreen({
         />
         <PrimaryButton label="Back to scanner" variant="ghost" onPress={onCancel} />
       </ScrollView>
+      {cropEditor ? (
+        <CoverCropEditor
+          uri={cropEditor.uri}
+          title={draft.title || 'Cover'}
+          initialCrop={cropEditor.initialCrop}
+          busy={cropping}
+          onCancel={() => setCropEditor(null)}
+          onApply={(crop, aspect) => void applyCrop(crop, aspect)}
+        />
+      ) : null}
     </KeyboardAvoidingView>
   );
 }
@@ -2223,6 +2352,11 @@ const styles = StyleSheet.create({
     height: 205,
     borderRadius: radius.md,
     backgroundColor: colors.panelAlt,
+  },
+  reviewCoverActions: {
+    flexDirection: 'row',
+    alignSelf: 'stretch',
+    gap: 8,
   },
   reviewCoverChoicesWrap: {
     alignSelf: 'stretch',

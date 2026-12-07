@@ -18,13 +18,17 @@ import type { AdapterSettings, CoverCandidate } from '../adapters/types';
 import type { CollectionItem } from '../collection';
 import {
   chooseCoverFromReviews,
+  cropCover,
   prepareLocalCover,
   reviewCoverCandidates,
+  type CoverAnalysis,
   type CoverCandidateReview,
+  type CoverCrop,
   type LocalCoverReview,
 } from '../coverScore';
 import { BackButton } from '../BackButton';
 import { itemBarcode, itemCoverCandidates } from './coverCandidates';
+import { CoverCropEditor } from './CoverCropEditor';
 import { room } from './look';
 import { styles } from './styles';
 
@@ -87,6 +91,24 @@ export function CoverPicker({
   const [preparing, setPreparing] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [cropEditor, setCropEditor] = useState<{
+    uri: string;
+    name: string;
+    hasAlpha: boolean;
+    initialCrop?: CoverCrop;
+    fromLocal: boolean;
+  } | null>(null);
+  const [cropping, setCropping] = useState(false);
+  const [override, setOverride] = useState<{
+    cover: CoverFile;
+    previewUrl: string;
+    analysis: CoverAnalysis;
+    sourceUri: string;
+    name: string;
+    hasAlpha: boolean;
+    fromLocal: boolean;
+    baseAnalysis?: CoverAnalysis;
+  } | null>(null);
   const selectionTouched = useRef(false);
   const bestReview = useRef<CoverCandidateReview | null>(null);
 
@@ -164,11 +186,14 @@ export function CoverPicker({
   const knownIdentifier = useMemo(() => Boolean(itemBarcode(item)), [item]);
   const selectedReview =
     !localSelected && selectedUrl ? reviews[selectedUrl] : undefined;
-  const previewUrl = localSelected
+  const basePreviewUrl = localSelected
     ? local?.previewUrl
     : selectedReview?.previewUrl ?? selectedUrl;
-  const selectedCover = localSelected ? local?.cover : selectedReview?.cover;
-  const analysis = localSelected ? local?.analysis : selectedReview?.analysis;
+  const baseCover = localSelected ? local?.cover : selectedReview?.cover;
+  const baseAnalysis = localSelected ? local?.analysis : selectedReview?.analysis;
+  const previewUrl = override?.previewUrl ?? basePreviewUrl;
+  const selectedCover = override?.cover ?? baseCover;
+  const analysis = override?.analysis ?? baseAnalysis;
 
   const isGame = item.itemType === 'boardgame';
   const previewAspect = Math.max(
@@ -198,10 +223,106 @@ export function CoverPicker({
         return;
       }
       selectionTouched.current = true;
+      setOverride(null);
       setLocal(prepared);
       setLocalSelected(true);
     } finally {
       setPreparing(false);
+    }
+  };
+
+  const openCropEditor = () => {
+    setError(null);
+    if (override) {
+      setCropEditor({
+        uri: override.sourceUri,
+        name: override.name,
+        hasAlpha: override.hasAlpha,
+        initialCrop: override.analysis.crop,
+        fromLocal: override.fromLocal,
+      });
+      return;
+    }
+    if (localSelected && local) {
+      setCropEditor({
+        uri: local.sourceUri,
+        name: local.cover.name,
+        hasAlpha: local.hasAlpha,
+        initialCrop: local.analysis.crop,
+        fromLocal: true,
+      });
+      return;
+    }
+    if (selectedReview?.sourceUri) {
+      setCropEditor({
+        uri: selectedReview.sourceUri,
+        name: selectedReview.cover?.name ?? `libib-cover-${Date.now()}.jpg`,
+        hasAlpha: selectedReview.hasAlpha ?? false,
+        initialCrop: selectedReview.analysis.crop,
+        fromLocal: false,
+      });
+      return;
+    }
+    if (previewUrl) {
+      setCropEditor({
+        uri: previewUrl,
+        name: `libib-cover-${Date.now()}.jpg`,
+        hasAlpha: false,
+        initialCrop: analysis?.crop,
+        fromLocal: localSelected,
+      });
+      return;
+    }
+    setError('Choose an image before cropping it.');
+  };
+
+  const applyCrop = async (crop: CoverCrop, aspect: number) => {
+    if (!cropEditor || cropping) return;
+    setCropping(true);
+    setError(null);
+    try {
+      const cropped = await cropCover(cropEditor.uri, crop, {
+        name: cropEditor.name,
+        hasAlpha: cropEditor.hasAlpha,
+      });
+      if (!cropped) {
+        setError('That crop could not be applied. Try a different image.');
+        return;
+      }
+      const base =
+        override?.baseAnalysis ??
+        (cropEditor.fromLocal ? local?.analysis : selectedReview?.analysis);
+      const next: CoverAnalysis = base
+        ? { ...base, crop, aspect }
+        : {
+            score: 0,
+            fullBleed: false,
+            flat: false,
+            transparent: false,
+            width: 0,
+            height: 0,
+            background: [0, 0, 0],
+            bbox: { x: 0, y: 0, width: 1, height: 1 },
+            crop,
+            fill: 1,
+            straight: 1,
+            cornerMin: 1,
+            aspect,
+            margins: { left: 0, right: 0, top: 0, bottom: 0 },
+          };
+      setOverride({
+        cover: cropped,
+        previewUrl: cropped.uri,
+        analysis: next,
+        sourceUri: cropEditor.uri,
+        name: cropEditor.name,
+        hasAlpha: cropEditor.hasAlpha,
+        fromLocal: cropEditor.fromLocal,
+        baseAnalysis: base,
+      });
+      setCropEditor(null);
+    } finally {
+      setCropping(false);
     }
   };
 
@@ -298,15 +419,17 @@ export function CoverPicker({
       ? 'Looking through your adapters for this item…'
       : searchError
         ? searchError
-        : localSelected
-          ? local
-            ? 'Your image, auto-cropped to the cover.'
-            : 'Your image is being prepared.'
-          : selectedReview
-            ? selectedReview.analysis.crop
-              ? 'Auto-cropped to remove the padding.'
-              : 'Already a clean rectangle. No crop needed.'
-            : candidates.length
+        : override
+          ? 'Manually cropped. Adjust it again any time.'
+          : localSelected
+            ? local
+              ? 'Your image, auto-cropped to the cover.'
+              : 'Your image is being prepared.'
+            : selectedReview
+              ? selectedReview.analysis.crop
+                ? 'Auto-cropped to remove the padding.'
+                : 'Already a clean rectangle. No crop needed.'
+              : candidates.length
               ? 'Preparing a preview…'
               : knownIdentifier
                 ? 'No adapter covers found. Add an image from your device.'
@@ -318,8 +441,9 @@ export function CoverPicker({
   const tileHeight = isGame ? 84 : 96;
 
   return (
-    <Modal visible animationType="slide" onRequestClose={onClose}>
-      <View style={styles.coverPickerScreen}>
+    <>
+      <Modal visible={!cropEditor} animationType="slide" onRequestClose={onClose}>
+        <View style={styles.coverPickerScreen}>
         <LinearGradient
           colors={[room.top, room.middle, room.bottom]}
           style={styles.coverPickerBackdrop}
@@ -365,7 +489,11 @@ export function CoverPicker({
                   <Text style={styles.coverPickerEmptyPreviewText}>No cover yet</Text>
                 </View>
               )}
-              {analysis?.crop ? (
+              {override ? (
+                <View pointerEvents="none" style={styles.coverPickerBadge}>
+                  <Text style={styles.coverPickerBadgeText}>MANUALLY CROPPED</Text>
+                </View>
+              ) : analysis?.crop ? (
                 <View pointerEvents="none" style={styles.coverPickerBadge}>
                   <Text style={styles.coverPickerBadgeText}>AUTO-CROPPED</Text>
                 </View>
@@ -406,6 +534,7 @@ export function CoverPicker({
                   <Pressable
                     onPress={() => {
                       selectionTouched.current = true;
+                      setOverride(null);
                       setLocalSelected(true);
                     }}
                     accessibilityRole="button"
@@ -435,6 +564,7 @@ export function CoverPicker({
                       key={candidate.url}
                       onPress={() => {
                         selectionTouched.current = true;
+                        setOverride(null);
                         setLocalSelected(false);
                         setSelectedUrl(candidate.url);
                         setError(null);
@@ -466,6 +596,21 @@ export function CoverPicker({
           </View>
 
           <View style={styles.coverPickerActions}>
+            {previewUrl ? (
+              <Pressable
+                onPress={openCropEditor}
+                disabled={preparing || uploading || cropping}
+                accessibilityRole="button"
+                accessibilityLabel="Crop this cover"
+                style={({ pressed }) => [
+                  styles.coverPickerButton,
+                  (preparing || uploading || cropping) && styles.coverPickerButtonDisabled,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={styles.coverPickerButtonText}>Crop</Text>
+              </Pressable>
+            ) : null}
             <Pressable
               onPress={() => void pickImage()}
               disabled={preparing || uploading}
@@ -514,7 +659,18 @@ export function CoverPicker({
             )}
           </Pressable>
         </ScrollView>
-      </View>
-    </Modal>
+        </View>
+      </Modal>
+      {cropEditor ? (
+        <CoverCropEditor
+          uri={cropEditor.uri}
+          title={item.title}
+          initialCrop={cropEditor.initialCrop}
+          busy={cropping}
+          onCancel={() => setCropEditor(null)}
+          onApply={(crop, aspect) => void applyCrop(crop, aspect)}
+        />
+      ) : null}
+    </>
   );
 }

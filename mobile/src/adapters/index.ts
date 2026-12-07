@@ -1,10 +1,17 @@
 import type { NormalizedBarcode } from '../isbn';
 import type { LibibItemType } from '../libib';
+import { isPlaceholderCoverUrl } from '../coverFilters';
 import { mergeCoverCandidates } from './covers';
 import { rpgAdapter } from './rpg';
 import { strongTitleMatch } from './titles';
 import { tabletopAdapter } from './tabletop';
-import type { AdapterItem, AdapterSettings, LookupAdapter, LookupOutcome } from './types';
+import type {
+  AdapterItem,
+  AdapterSettings,
+  LookupAdapter,
+  LookupOptions,
+  LookupOutcome,
+} from './types';
 
 export const ADAPTERS: LookupAdapter[] = [rpgAdapter, tabletopAdapter];
 
@@ -47,11 +54,10 @@ export function itemTypeForBarcode(ids: string[], code: NormalizedBarcode): Libi
   return adapter?.itemType ?? 'book';
 }
 
-const BAD_COVER =
-  /(fachada|logo|banner|placeholder|no[-_ ]?cover|no[-_ ]?image|pixel_gris|spacer|icon)/i;
+const SITE_CHROME = /(logo|banner|sprite|icon)/i;
 
 function isBadCover(url?: string): boolean {
-  return !url || BAD_COVER.test(url);
+  return !url || isPlaceholderCoverUrl(url) || SITE_CHROME.test(url);
 }
 
 function qualityDescription(value: string): boolean {
@@ -133,6 +139,7 @@ export async function resolveWithAdapters(
   ids: string[],
   code: NormalizedBarcode,
   settings: AdapterSettings,
+  options: LookupOptions = {},
 ): Promise<LookupOutcome | null> {
   let anchor: { adapter: LookupAdapter; item: AdapterItem } | null = null;
   const others: AdapterItem[] = [];
@@ -143,7 +150,7 @@ export async function resolveWithAdapters(
     if (anchor && adapter.itemType !== anchor.adapter.itemType) continue;
 
     try {
-      const item = await adapter.resolve(code, settings);
+      const item = await adapter.resolve(code, settings, options);
       if (!item || !item.title) continue;
 
       if (!anchor) {

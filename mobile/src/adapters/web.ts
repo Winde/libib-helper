@@ -1,3 +1,4 @@
+import { imageMatchScore, isUsableCoverImageUrl } from '../coverFilters';
 import { languageLabel } from '../tags';
 
 export interface SearchResult {
@@ -247,6 +248,7 @@ export function extractPage(
   pageUrl: string,
   fallbackTitle: string,
   fallbackSnippet: string,
+  expectedIsbn?: string,
 ): ExtractedPage {
   const product = pickProduct(jsonLdItems(html)) ?? {};
   const rawOffers = product.offers;
@@ -295,52 +297,68 @@ export function extractPage(
     (typeof product.description === 'string' ? stripTags(product.description) : '') ||
     fallbackSnippet;
 
-  const imageCandidates: string[] = [];
+  // The social/structured image is normally the product, while the <img>
+  // tags on a shop page also contain sidebars, recommendations and footers.
+  // Keep the metadata image first and only fall back to a body image that
+  // names this ISBN or title.
+  const primaryCandidates: string[] = [];
   const ogImage = meta(html, 'og:image');
-  if (ogImage) imageCandidates.push(ogImage);
+  if (ogImage) primaryCandidates.push(ogImage);
 
   const ldImage = product.image;
-  if (typeof ldImage === 'string') imageCandidates.push(ldImage);
+  if (typeof ldImage === 'string') primaryCandidates.push(ldImage);
   if (Array.isArray(ldImage)) {
     for (const entry of ldImage) {
-      if (typeof entry === 'string') imageCandidates.push(entry);
+      if (typeof entry === 'string') primaryCandidates.push(entry);
       else if (
         entry &&
         typeof entry === 'object' &&
         typeof (entry as Record<string, unknown>).url === 'string'
       ) {
-        imageCandidates.push((entry as Record<string, unknown>).url as string);
+        primaryCandidates.push((entry as Record<string, unknown>).url as string);
       }
     }
   }
 
+  const imageCandidates: string[] = [];
   const imgPattern = /<img[^>]+(?:src|data-src|data-image)=["']([^"']+)["']/gi;
   let imgMatch: RegExpExecArray | null;
   while ((imgMatch = imgPattern.exec(html))) imageCandidates.push(decodeEntities(imgMatch[1]));
 
+  const absolute = (src: string): string | null => {
+    try {
+      return new URL(src, pageUrl).toString();
+    } catch {
+      return null;
+    }
+  };
+  const resolvedPrimary = primaryCandidates
+    .map(absolute)
+    .filter((src): src is string => typeof src === 'string' && isUsableCoverImageUrl(src));
+  const primaryImage = resolvedPrimary[0];
   const images = Array.from(
     new Set(
-      imageCandidates
-        .map((src) => {
-          try {
-            return new URL(src, pageUrl).toString();
-          } catch {
-            return null;
-          }
-        })
-        .filter((src): src is string => Boolean(src))
-        .filter(
-          (src) =>
-            !/(fachada|logo|banner|sprite|icon|placeholder|pixel_gris|flyout|spinner|loading|transparent|blank|no[-_]?image|no[-_]?cover|no[-_]?picture|1x1|piv|fallback|widget|cta|yourprime|baby-products|1500x150|warning[_ -]?bar|veleta|eltercerpiso|evento-|marcadas|nophoto|goodreads_wide|assets\/facebook)/i.test(
-              src,
-            ),
-        )
-        .filter((src) => /\.(jpe?g|jfif|png|webp|gif)(\?|$)/i.test(src)),
+      [...primaryCandidates, ...imageCandidates]
+        .map(absolute)
+        .filter((src): src is string => typeof src === 'string' && isUsableCoverImageUrl(src)),
     ),
   );
-
-  const image =
-    images.find((src) => /rainpos|product|cover|item|large|full/i.test(src)) ?? images[0];
+  const pageTitle = decodeEntities(title) || fallbackTitle;
+  let image = primaryImage;
+  if (!image) {
+    const matching = images
+      .map((src) => ({
+        src,
+        match: imageMatchScore(src, { isbn: expectedIsbn, title: pageTitle }),
+      }))
+      .filter((entry) => entry.match > 0)
+      .sort((a, b) => b.match - a.match);
+    image = matching[0]?.src;
+  }
+  // A page with a single image and no metadata image is usually a small
+  // retailer card; with several candidates, an unverifiable one is most
+  // likely a sidebar or a recommendation.
+  if (!image && images.length === 1) image = images[0];
 
   const price =
     (typeof offers.price === 'number' || typeof offers.price === 'string'

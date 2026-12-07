@@ -99,7 +99,9 @@ describe('rpgAdapter', () => {
 
     await rpgAdapter.resolve(isbn10Only, {});
 
-    expect(resolveExternalBook).toHaveBeenCalledWith('9780306406157');
+    expect(resolveExternalBook).toHaveBeenCalledWith('9780306406157', {
+      title: undefined,
+    });
   });
 
   it('returns null when enrichment finds nothing', async () => {
